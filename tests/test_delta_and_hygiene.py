@@ -123,7 +123,7 @@ class TestDeltaAndPublicHygiene(unittest.TestCase):
             self.assertEqual(mods & forbidden, set(), f"{fname} imported forbidden deps: {mods & forbidden}")
 
     def test_zero_hardcoded_machine_paths_in_public_repo(self):
-        bad_needles = ("/Users/", "/Volumes/ExtremePro", "/Volumes/5TB")
+        bad_needles = ("/Users/", "/home/", "/Volumes/")
         for sub in ("src", "docs", "hf", "README.md", "pyproject.toml", "NOTICE"):
             p = _REPO_ROOT / sub
             files = [p] if p.is_file() else [f for f in p.rglob("*") if f.is_file() and f.suffix in (".py", ".md", ".json", ".toml")]
