@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "Loom: Zero-Distillation Plug-and-Play Knowledge Cartridges for Small Language Models"
+message: "If you use Loom, LoomCore, or .loomcart packages in your research, please cite this repository."
+type: software
+authors:
+  - name: "RogueWeights"
+    email: "ROGUEWEIGHTS@tutamail.com"
+repository-code: "https://github.com/rogueweights/loom"
+url: "https://rogueweights.com"
+license: Apache-2.0
+version: "0.1.0"
+date-released: "2026-12-25"
+keywords:
+  - language-models
+  - mixture-of-experts
+  - knowledge-cartridges
+  - mechanistic-interpretability
+  - mlx
+  - apple-silicon

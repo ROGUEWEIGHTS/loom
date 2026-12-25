@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rogueweights-loom"
+version = "0.1.0"
+description = "Zero-distillation, plug-and-play Knowledge & Skill Cartridges for small language models across unrelated model families."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "RogueWeights", email = "ROGUEWEIGHTS@tutamail.com" }]
+requires-python = ">=3.11"
+keywords = ["llm", "moe", "mlx", "apple-silicon", "modular-ai", "knowledge-cartridges", "interpretability"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.26",
+    "huggingface-hub>=0.24",
+]
+
+[project.optional-dependencies]
+mlx = [
+    "mlx>=0.22",
+    "mlx-lm>=0.22",
+    "transformers>=4.46",
+    "safetensors>=0.4",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.urls]
+Homepage = "https://rogueweights.com"
+Repository = "https://github.com/rogueweights/loom"
+"Hugging Face" = "https://huggingface.co/rogueweights"
+
+[project.scripts]
+loom = "loom.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

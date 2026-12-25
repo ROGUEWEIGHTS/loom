@@ -1,0 +1,31 @@
+RogueWeights Loom
+Copyright 2026 RogueWeights (ROGUEWEIGHTS@tutamail.com)
+
+This product includes software developed by RogueWeights
+(https://github.com/rogueweights/loom, https://rogueweights.com).
+
+Upstream Model & Framework Attributions
+=======================================
+Loom code is licensed under Apache-2.0. Pre-extracted LoomCore runtimes,
+.loomcart/ knowledge cartridges, and .loomkey/ host adapters distributed on
+Hugging Face (https://huggingface.co/rogueweights) derive weight subsets from
+or interoperate with the following upstream open-weight models and frameworks.
+Users must comply with each upstream model's license:
+
+1. Donor MoE Model (Qwen4-35B-A3B / Qwen3.5-MoE lineage)
+   - Qwen Team, Alibaba Cloud (Apache-2.0)
+   - LoomCore and .loomcart/ packages extract sparse weight subsets from the
+     open-weight Qwen4-35B-A3B MoE donor without distillation or fine-tuning.
+
+2. Supported Small Host Models (downloaded separately from their upstream repos)
+   - AllenAI OLMo-2-0425-1B (Allen Institute for AI, Apache-2.0)
+     https://huggingface.co/allenai/OLMo-2-0425-1B
+   - Google Gemma-3-1B-PT (Google LLC, Gemma Terms of Use)
+     https://huggingface.co/google/gemma-3-1b-pt
+   - HuggingFaceTB SmolLM3-3B-Base (Hugging Face, Apache-2.0)
+     https://huggingface.co/HuggingFaceTB/SmolLM3-3B-Base
+
+3. Inference & Geometry Stack
+   - Apple MLX and mlx-lm (Apple Inc. & contributors, MIT)
+   - Self-contained pure-MLX Qwen4 4-Bus LoomCore backbone (zero oMLX / mlx-vlm runtime dependency)
+   - RogueWeights scry (https://github.com/rogueweights/scry, MIT)

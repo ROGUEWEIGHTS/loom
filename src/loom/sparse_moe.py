@@ -1,0 +1,238 @@
+# Depends on: __future__, json, pathlib, typing, numpy, mlx.core, mlx.nn, loom.delta.
+# Provides: SparseCartridgeMoeBlock (drop-in zero_masked sparse MoE slot using mx.gather_qmm with 0 bytes when unmounted) and zero-copy safetensors associative multi-cartridge union merger (with exact delta_of / base_expert_map resolution).
+"""True sparse zero_masked MoE Cartridge Slot and associative union weight merger for Loom."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
+
+from loom.delta import resolve_delta_dependencies
+
+
+def _to_mx_quant(arr: np.ndarray, attr: str) -> mx.array:
+    if attr in ("scales", "biases") and arr.dtype == np.uint16:
+        return mx.array(arr, dtype=mx.uint16).view(mx.bfloat16)
+    return mx.array(arr)
+
+
+class SparseCartridgeMoeBlock(nn.Module):
+    """Drop-in MoE block storing ONLY mounted cartridge experts (0 bytes empty) with exact zero_masked gating."""
+
+    def __init__(
+        self,
+        gate: nn.Module,
+        shared_expert: nn.Module,
+        shared_expert_gate: nn.Module,
+        *,
+        num_experts: int = 256,
+        top_k: int = 8,
+        norm_topk_prob: bool = True,
+        bits: int = 4,
+        group_size: int = 64,
+        mode: str = "affine",
+    ):
+        super().__init__()
+        self.gate = gate
+        self.shared_expert = shared_expert
+        self.shared_expert_gate = shared_expert_gate
+        self.num_experts = int(num_experts)
+        self.top_k = int(top_k)
+        self.norm_topk_prob = bool(norm_topk_prob)
+        self.bits = int(bits)
+        self.group_size = int(group_size)
+        self.mode = str(mode)
+        self._const_shared_scale: mx.array | None = None
+        self._mounted_ids: tuple[int, ...] = ()
+        self._global_to_local: mx.array | None = None
+        self._projs: dict[str, tuple[mx.array, mx.array, mx.array | None]] | None = None
+
+    @property
+    def n_mounted(self) -> int:
+        return len(self._mounted_ids)
+
+    @property
+    def mounted_bytes(self) -> int:
+        if self._projs is None:
+            return 0
+        tot = 0
+        for w, sc, bi in self._projs.values():
+            tot += int(w.nbytes) + int(sc.nbytes) + (int(bi.nbytes) if bi is not None else 0)
+        return tot
+
+    def set_const_shared_scale(self, scalar: float | None) -> None:
+        self._const_shared_scale = None if scalar is None else mx.array(float(scalar), dtype=mx.bfloat16)
+
+    def _shared_expert_scale(self, x: mx.array) -> mx.array:
+        if self._const_shared_scale is not None:
+            return self._const_shared_scale
+        return mx.sigmoid(self.shared_expert_gate(x))
+
+    def unmount_experts(self) -> None:
+        self._mounted_ids = ()
+        self._global_to_local = None
+        self._projs = None
+
+    def mount_experts(
+        self,
+        expert_ids: Sequence[int],
+        projs: Mapping[str, tuple[mx.array, mx.array, mx.array | None]],
+        *,
+        bits: int | None = None,
+        group_size: int | None = None,
+    ) -> None:
+        ids = tuple(int(e) for e in expert_ids)
+        if not ids:
+            self.unmount_experts()
+            return
+        if bits is not None:
+            self.bits = int(bits)
+        if group_size is not None:
+            self.group_size = int(group_size)
+        lut = np.full((self.num_experts,), -1, dtype=np.int32)
+        for local_i, global_e in enumerate(ids):
+            lut[global_e] = local_i
+        self._mounted_ids = ids
+        self._global_to_local = mx.array(lut, dtype=mx.int32)
+        self._projs = {name: (projs[name][0], projs[name][1], projs[name][2]) for name in ("gate_proj", "up_proj", "down_proj")}
+
+    def _qmm(self, x: mx.array, proj_name: str, local_inds: mx.array) -> mx.array:
+        w, sc, bi = self._projs[proj_name]
+        return mx.gather_qmm(
+            x, w, sc, bi,
+            rhs_indices=local_inds,
+            transpose=True,
+            group_size=self.group_size,
+            bits=self.bits,
+            mode=self.mode,
+            sorted_indices=False,
+        )
+
+    def __call__(self, x: mx.array) -> mx.array:
+        shared_y = self._shared_expert_scale(x) * self.shared_expert(x)
+        if self._projs is None or self._global_to_local is None:
+            return shared_y
+
+        gates = mx.softmax(self.gate(x), axis=-1, precise=True)
+        inds = mx.stop_gradient(mx.argpartition(gates, kth=-self.top_k, axis=-1)[..., -self.top_k :])
+        scores = mx.take_along_axis(gates, inds, axis=-1)
+        if self.norm_topk_prob:
+            scores = scores / scores.sum(axis=-1, keepdims=True)
+
+        local = self._global_to_local[inds]
+        present = local >= 0
+        safe_local = mx.where(present, local, mx.zeros_like(local))
+        masked_scores = mx.where(present, scores, mx.zeros_like(scores))
+
+        x_in = mx.expand_dims(x, (-2, -3))
+        x_up = self._qmm(x_in, "up_proj", safe_local)
+        x_gate = self._qmm(x_in, "gate_proj", safe_local)
+        routed = self._qmm(nn.silu(x_gate) * x_up, "down_proj", safe_local).squeeze(-2)
+        return (routed * masked_scores[..., None].astype(routed.dtype)).sum(axis=-2) + shared_y
+
+
+def _open_cartridge_tensors(cd: Path) -> tuple[dict[str, mx.array] | None, Any | None]:
+    sf = cd / "experts.safetensors"
+    if sf.is_file():
+        return mx.load(str(sf)), None
+    npz = cd / "experts.npz"
+    if npz.is_file():
+        return None, np.load(npz, allow_pickle=False)
+    raise ValueError(f"Cartridge {cd} has no experts.safetensors or experts.npz")
+
+
+def load_and_merge_cartridges(
+    cart_dirs: Sequence[Path],
+    *,
+    use_control_map: bool = False,
+) -> tuple[dict[int, list[int]], dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]], dict[str, Any]]:
+    """Load one or more .loomcart/ packages (.safetensors or .npz) and merge associatively by expert union."""
+    resolved_plan, resolved_bases = (
+        ([(Path(c), None) for c in cart_dirs], [])
+        if use_control_map
+        else resolve_delta_dependencies(cart_dirs)
+    )
+    by_layer_experts: dict[int, dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]]] = {}
+    sum_k = 0
+    cart_names: list[str] = []
+    q_spec: dict[str, Any] | None = None
+
+    for cd, allowed_by_layer in resolved_plan:
+        cd = Path(cd)
+        m = json.loads((cd / "manifest.json").read_text())
+        if not m.get("weights_included", False):
+            raise ValueError(f"Cartridge {cd} has weights_included=False")
+        cur_q = m.get("expert_quantization")
+        if cur_q is not None:
+            cur_q = {"bits": int(cur_q["bits"]), "group_size": int(cur_q["group_size"]), "mode": str(cur_q.get("mode", "affine"))}
+            if q_spec is None:
+                q_spec = cur_q
+            elif q_spec != cur_q:
+                raise ValueError(f"Cannot union-stack mixed quantization {q_spec} vs {cur_q} ({cd.name})")
+
+        emap: dict[str, list[int]] = m["control_map"] if use_control_map else m["expert_map"]
+        cart_names.append(cd.name)
+        sf_dict, npz_obj = _open_cartridge_tensors(cd)
+        try:
+            for l_str, eids in emap.items():
+                li = int(l_str)
+                allowed_ids = None if allowed_by_layer is None else allowed_by_layer.get(li, set())
+                if allowed_ids is not None and not allowed_ids:
+                    continue
+                ldict = by_layer_experts.setdefault(li, {})
+                selected = [
+                    (pos, int(eid))
+                    for pos, eid in enumerate(eids)
+                    if allowed_ids is None or int(eid) in allowed_ids
+                ]
+                sum_k += len(selected)
+                new_positions = [(pos, eid_i) for pos, eid_i in selected if eid_i not in ldict]
+                if not new_positions:
+                    continue
+                for proj in ("gate_proj", "up_proj", "down_proj"):
+                    wk, sck, bk = f"L{li}_{proj}_weight", f"L{li}_{proj}_scales", f"L{li}_{proj}_biases"
+                    if sf_dict is not None:
+                        w_all, sc_all, bi_all = sf_dict[wk], sf_dict[sck], sf_dict.get(bk)
+                    else:
+                        w_all = _to_mx_quant(npz_obj[wk], "weight")
+                        sc_all = _to_mx_quant(npz_obj[sck], "scales")
+                        bi_all = _to_mx_quant(npz_obj[bk], "biases") if bk in npz_obj.files else None
+                    for pos, eid_i in new_positions:
+                        rec = ldict.setdefault(eid_i, {})
+                        rec[proj] = (w_all[pos], sc_all[pos], bi_all[pos] if bi_all is not None else None)
+        finally:
+            if npz_obj is not None:
+                npz_obj.close()
+
+    merged_ids: dict[int, list[int]] = {}
+    merged_projs: dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]] = {}
+    union_k = 0
+    for li, ldict in sorted(by_layer_experts.items()):
+        sorted_eids = sorted(ldict.keys())
+        merged_ids[li] = sorted_eids
+        union_k += len(sorted_eids)
+        pdict: dict[str, tuple[mx.array, mx.array, mx.array | None]] = {}
+        for proj in ("gate_proj", "up_proj", "down_proj"):
+            ws = mx.stack([ldict[e][proj][0] for e in sorted_eids], axis=0)
+            scs = mx.stack([ldict[e][proj][1] for e in sorted_eids], axis=0)
+            has_b = ldict[sorted_eids[0]][proj][2] is not None
+            bis = mx.stack([ldict[e][proj][2] for e in sorted_eids], axis=0) if has_b else None
+            pdict[proj] = (ws, scs, bis)
+        merged_projs[li] = pdict
+
+    meta = {
+        "cartridges": cart_names,
+        "resolved_base_glues": [b.name for b in resolved_bases],
+        "n_cartridges": len(cart_names),
+        "sum_k": sum_k,
+        "union_k": union_k,
+        "overlap_k": sum_k - union_k,
+        "n_layers_active": len(merged_ids),
+        "expert_quantization": q_spec,
+    }
+    return merged_ids, merged_projs, meta
