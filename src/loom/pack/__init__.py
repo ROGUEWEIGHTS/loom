@@ -1,0 +1,67 @@
+# Depends on: __future__, loom.pack.{schema,bridge,delta}.
+# Provides: Pure-CPU public API for Loom package schema validation, Plato's Key fitting, and lossless delta packing.
+"""Loom package schema, Plato's Key bridge fitting, delta packing, and shard-streaming I/O."""
+
+from __future__ import annotations
+
+from loom.pack.bridge import (
+    align_cross_tokenizer_passages,
+    align_prompt_tokens_by_char,
+    build_and_save_loomkey,
+    fit_per_bus_platos_key,
+    fit_ridge_bridge,
+    token_char_end_map,
+)
+from loom.pack.delta import (
+    analyze_cartridge_overlap,
+    compute_base_and_deltas,
+    pack_base_and_delta_cartridges,
+    resolve_delta_dependencies,
+)
+from loom.pack.schema import (
+    FORBIDDEN_LEGACY_MECHANISMS,
+    SCHEMA_VERSION,
+    VALID_DISCOVERY_MECHANISMS,
+    VALID_MODES,
+    VALID_ROUTING_POLICIES,
+    convert_loomkey_fp16,
+    expert_map_to_pairs,
+    load_loomkey,
+    merge_expert_maps,
+    normalize_expert_map,
+    save_loomkey,
+    sha256_bytes,
+    sha256_file,
+    validate_discovery_mechanism,
+    validate_loomcore,
+    validate_package,
+)
+
+__all__ = [
+    "FORBIDDEN_LEGACY_MECHANISMS",
+    "SCHEMA_VERSION",
+    "VALID_DISCOVERY_MECHANISMS",
+    "VALID_MODES",
+    "VALID_ROUTING_POLICIES",
+    "align_cross_tokenizer_passages",
+    "align_prompt_tokens_by_char",
+    "analyze_cartridge_overlap",
+    "build_and_save_loomkey",
+    "compute_base_and_deltas",
+    "convert_loomkey_fp16",
+    "expert_map_to_pairs",
+    "fit_per_bus_platos_key",
+    "fit_ridge_bridge",
+    "load_loomkey",
+    "merge_expert_maps",
+    "normalize_expert_map",
+    "pack_base_and_delta_cartridges",
+    "resolve_delta_dependencies",
+    "save_loomkey",
+    "sha256_bytes",
+    "sha256_file",
+    "token_char_end_map",
+    "validate_discovery_mechanism",
+    "validate_loomcore",
+    "validate_package",
+]

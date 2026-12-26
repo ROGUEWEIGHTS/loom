@@ -1,180 +1,179 @@
 # Loom
 
-**Zero-distillation, plug-and-play Knowledge & Skill Cartridges for small language models — across completely different model families, tokenizers, and MoE donor architectures.**
+**Zero-data 3D weight-geometry MoE cartography, standalone `~2.8 GB` `LoomCore` Reasoning OS, and cross-family hot-swappable `.loomcart/` Knowledge Cartridges.**
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
-[![Runtime](https://img.shields.io/badge/MLX-Self--Contained%20Pure%20MLX-black.svg)](src/loom/qwen4_backbone.py)
-[![Showcase](https://img.shields.io/badge/Showcase-rogueweights.com-00d4aa.svg)](https://rogueweights.com)
-[![Hugging Face](https://img.shields.io/badge/Weights-huggingface.co%2FRogueWeights-ffcc00.svg)](https://huggingface.co/RogueWeights)
+[![Runtime](https://img.shields.io/badge/MLX-Pure%20MLX%20Standalone-black.svg)](src/loom/runtime/qwen4_backbone.py)
 [![scry](https://img.shields.io/badge/Weight%20Scanner-rogueweights%2Fscry-8b5cf6.svg)](https://github.com/rogueweights/scry)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25643571.svg)](https://doi.org/10.5281/zenodo.25643571)
 
-Snap **`~906 MB` Q4 skill cartridges** (`94.4%` pruned from a 35B MoE — or **`~253 MB`** as lossless delta packs) onto a **1B open-weight model** like AllenAI `OLMo-2-1B` or Google `Gemma-3-1B` in **`~145 ms`** — with **zero fine-tuning, zero distillation, zero modification of host weights, zero 35B model in RAM, and zero external patches**.
+---
 
-- **Runs on a base 16 GB MacBook:** `4.45–4.76 GB` peak RAM (1 cartridge) · `6.69 GB` (5 stacked) · `7.24 GB` (8-cartridge Chimera stack)
-- **Fast streaming decode:** `44–68 tok/s` sustained multi-token decode (`28–33 tok/s` on 2–3 token single-word answers due to step-1 warmup) via true O(1) incremental KV-cached cross-family decoding (`TTFT ~100 ms`), powered by a **self-contained pure-MLX runtime** (no `omlx` or `mlx-vlm` required)
-- **Cross-family host portability:** Cartridges harvested **once** using Google `Gemma-3-1B` (SentencePiece 262K) plug straight into AllenAI `OLMo-2-1B` (BPE 100K) — swap only a `96 MB` linear `.loomkey` adapter
-- **3-architecture MoE donor universality:** Verified across **Alibaba `Qwen4-35B-A3B`** (GatedDeltaNet + 4-Bus HC), **Google `Gemma-4-26B-A4B`** (Post-Norm Transformer), and **NVIDIA `Nemotron-3-30B-A3B`** (Mamba-2 SSM) — with **`0.0%` random controls** on unseen domains
-- **Built-in falsification:** Every cartridge ships with its exact layer-matched disjoint **Random Control** (`.ctrl`) — press `[R]` live in `loom console` and watch unseen skills (`Swahili`, `Finnish`, `Korean`, `Music`) collapse to **`0.0%`** (`0.0–37.5%` across all 10 starter domains)
+## 1. The Core Insight
+
+Inside a large Mixture-of-Experts model (`Qwen4-35B-A3B`, `Qwen3.5-397B-A17B`, `gpt-oss-120b`, `Nemotron-3-30B`, `Gemma-4-26B`), the connected **Reasoning / Control OS** (`~2.5%–6.3%` of weights: `~2.4–5.5 GB`) is physically separable from the **Routed Specialist Knowledge Banks** (`93.6%–97.5%` of weights).
+
+Loom extracts that `~2.8 GB` Structural OS (`LoomCore`) one shard at a time (`< 3 GB` RAM, zero full donor load), maps domain and blind specialist circuits out of static weights via **`scry` 3D tensor geometry**, and drives `LoomCore` cross-family from a tiny `1B` host (`OLMo-2-1B`, `Gemma-3-1B`) through a `54–96 MB` linear **Plato's Key** (`.loomkey`) with hot-swappable Q4 `.loomcart/` cartridges (`906 MB` standalone / `~253 MB` lossless delta) — **zero fine-tuning, zero distillation, zero host weight modification**.
+
+```text
+  +---------------------------+      +-------------------------+
+  | 1B Host (OLMo-2 / Gemma3) |----->| .loomkey (Plato's Key)  |
+  | ~0.85 GB Q4, untouched    | taps | 54-96 MB scaled FP16    |
+  +---------------------------+      +------------+------------+
+                                                  | [s0, s1, s2] universal semantics
+  +---------------------------+                   v
+  | LoomCore L00 Tape Forge   |---- s3 ----> +------------------------------------+
+  | 0.45 GB Q4 (verbatim IDs) |  (verbatim)  | LoomCore Structural OS (L04..L39)  |
+  +---------------------------+              | 2.39 GB pure-MLX 4-Bus Backbone    |
+                                             | Zero 17.9 GB PLE · Zero 35B load   |
+  +---------------------------+              +-----------------+------------------+
+  | scry 3D MoE Cartographer  |                                ^
+  | static_scry_3d_dc (0 txt) |---- .loomcart/ Q4 -------------+
+  | manifold_scry_3d (raw txt)|    zero_masked native gating   |
+  +---------------------------+    associative union (A u B)   v
+                                             Live Stream: 44-68 tok/s · 4.5-7.2 GB RAM
+```
 
 ---
 
-## 30-Second Quickstart (Apple Silicon / MLX)
+## 2. Three-Tier Truthful Discovery Taxonomy
+
+Every `.loomcart/` manifest in Loom enforces a strict `discovery_mechanism` enum (`loom verify` rejects legacy or misleading labels). We explicitly separate our geometric methods from standard prompt-probing baselines:
+
+| Tier / `discovery_mechanism` | Input Data & Compute | What It Solves (Verified on Standalone `LoomCore` + `OLMo-2-1B`) |
+|---|---|---|
+| **`static_scry_3d_dc`** *(Zero-data weight geometry)* | **0 prompts, 0 text, 0 forward passes.** Gauge-invariant 3D SwiGLU/GeGLU sketches (`E_3d`, `U_out`, `U_in`, `mu_out`) + per-layer DC-cleaned cross-layer circuit graph (`A_rw_dc` + `A_cf_dc`). | **Zero-prompt `Base-Glue`:** `180.33` docked English prose PPL (**beats 22-prompt empirical `Base-Glue` `180.74`**).<br>**Blind cross-layer cartography:** `Qwen4` (`Q=0.652`, 28 communities), `Gemma-4` (`Q=0.629`, 24 communities).<br>**Vocab-seeded static domains:** `83.3%` Python, `54.2%` Arabic, `50.0%` SQL (`43.8%` 6-domain mean vs `6.9%` random ctrl). |
+| **`manifold_scry_3d`** *(Unstructured text on 2.84 GB OS + static `scry` Atlas)* | **Unstructured raw `.txt` paragraphs only** (0 Q&A templates, 0 eval collisions, **0 35B donor forward passes**; `5.55 GB` peak MLX on Standalone `LoomCore` OS). | **6-domain `tok0` mean:** **`67.4%`** vs `54.9%` `unstructured_router_only_baseline` (**`+12.5 pp`**).<br>**`hard_mult_2x2`:** **`87.5%`** vs **`25.0%`** router-only (**`+62.5 pp`**).<br>**`arabic_vocab`:** **`87.5%`** (ties 35B `prompt_rms_baseline`).<br>**True zero-shot panel:** **`4/6`** (`7/10` with blind prompts), **beating 35B `prompt_rms_baseline` (`3/6`)**. |
+| **`prompt_rms_baseline`** *(Explicitly labeled comparator)* | 24 hand-crafted Q&A probe prompts run forward through the **full 35B donor**. | Higher on matching 2-shot Q&A `tok0` templates (`89.6%`), but **loses to `manifold_scry_3d + static_glue` on true zero-shot open-ended generation (`3/6` vs `4/6`)** and collateral English PPL (`151.5` vs `142.6`). |
+
+### Ablation Ladder on `hard_mult_2x2` (Proving `scry` 3D Geometry + Graph Diffusion Drives the Gain)
+
+On disjoint unstructured arithmetic prose (`0` eval operands or products in the text, `0` 35B donor forward passes):
+
+| Discovery Arm (`k=512` Q4, Standalone `LoomCore` + `OLMo-2-1B`) | `hard_mult_2x2` `tok0` EM | 6-Domain Mean EM |
+|---|---:|---:|
+| `random_ctrl` (layer-matched disjoint) | `20.8%` | `6.9%` |
+| `unstructured_router_only_baseline` *(raw router top-k probs only)* | `25.0%` | `54.9%` |
+| `manifold_uin_only_no_router` *(pure un-routed static 3D `U_in`)* | `58.3%` | `44.5%` |
+| `manifold_scry_3d_nograph` *(router-cone-gated 3D `U_in`, no graph)* | `75.0%` | `65.3%` |
+| **`manifold_scry_3d`** *(3D `U_in` + `A_rw_dc` + `A_cf_dc` diffusion)* | **`87.5%`** | **`67.4%`** |
+
+---
+
+## 3. Skeptic-Preemption Audit (Every Control Side-by-Side)
+
+All numbers below are from Standalone pure-MLX `LoomCore-v1.1-qwen4-lite` (`2.84 GB`, verified `logit_cos = 0.9995` parity against reference) + `OLMo-2-1B Q4` (`0.85 GB`) with zero 35B donor loaded.
+
+### 3.1 Five-Core 4-Way Component Dissociation
+
+Does neither the `1B` Host alone nor Native `LoomCore` alone (zero Host, zero `17.9 GB` PLE) explain the score?
+
+| Condition (5 Core Domains: Swahili, Finnish, Mult 2×2, Python, SQL) | `Host Alone` (`OLMo-2-1B`) | `Native LoomCore Alone` *(No Host)* | `Random Ctrl` *(Disjoint)* | **`Host + LoomCore + .loomcart`** | Beats Both Halves |
+|---|---:|---:|---:|---:|:---:|
+| **`manifold_scry_3d`** *(unstructured text, 0 donor fwd)* | `37.5%` | `8.3%` | `5.8%` | **`63.3%`** | **`5/5`** |
+| **`prompt_rms_baseline`** *(24-prompt 35B comparator)* | `37.5%` | `31.7%` | `9.2%` | **`90.0%`** | **`5/5`** |
+
+### 3.2 True Zero-Shot Open-Ended Panel (`53–62 tok/s`, Zero Few-Shot Templates)
+
+Evaluated on 6 open-ended multi-sentence tasks (Swahili, Finnish, Rust `Arc<Mutex<T>>`, Music Theory, SQL `SELECT DISTINCT`, and 4-language Chimera) with **zero shared prompt templates**:
+
+| System Configuration | Zero-Shot Panel (6 Standard) | With 4 Blind-Community Prompts (10 Total) | Decode Speed |
+|---|---:|---:|---:|
+| `Random Ctrl` (`disjoint + static_glue`) | `0/6` | `0/10` | `~55 tok/s` |
+| `Host Alone` (`OLMo-2-1B Q4`) | `1/6` | `4/10` | — |
+| `prompt_rms_baseline` *(35B 24-prompt comparator)* | `3/6` | — | `~55 tok/s` |
+| **`manifold_scry_3d + static_base_glue_dc_rwcf`** | **`4/6`** | **`7/10`** | **`53–62 tok/s`** |
+
+Notably, `manifold_scry_3d + static_base_glue_dc_rwcf` solved `zs_finnish_sentence` (`hospital = sairaala`) and `zs_chimera_polyglot` (`Maji` + `vesi`) where template-harvested `prompt_rms_baseline` echoed.
+
+### 3.3 Zero-Data Blind Cartography (`Qwen4-35B` & `Gemma-4-26B`) — Honest Framing
+
+Running orthogonal Base-Glue peeling + spectral/Louvain clustering on **static weights alone (0 prompts, 0 text)** recovered modular cross-layer specialist communities in two unrelated architectures:
+- **Alibaba `Qwen4-35B-A3B`** (`9,216` SwiGLU experts): `28` blind communities, modularity **`Q = 0.652`**, `mean non-base orth_frac = 0.881`.
+- **Google `Gemma-4-26B-A4B`** (`3,840` GeGLU experts): `24` blind communities, modularity **`Q = 0.629`**, `mean non-base orth_frac = 0.793` (Code/API, STEM/Econ, SQL, Math, Indic/CJK).
+
+On `Qwen4`, mounting blind `Comm #16` (auto-labeled Law/Economics from $W_U$) and `Comm #10` (auto-labeled Biochemistry/Medicine from $W_U$) alongside zero-prompt `static_base_glue_dc_rwcf` demonstrates **zero-data causal specialist isolation & routing inside Qwen4**:
+- **Causal isolation inside `Host + LoomCore`:** `random_ctrl + static_glue` collapses to **`0.0%`** on both probes (`Native LoomCore + glue = 0.0%`), whereas mounting blind `Comm #16` restores **`87.5%`** (`7/8`) and `Comm #10` restores **`75.0%`** (`6/8`, up from `50.0%` after DC-cleaned static glue cured stutter).
+- **Honest Host-alone caveat:** On those 8 basic English definition items, `OLMo-2-1B` Host alone already scores `87.5%` (Law/Econ) and `100.0%` (Biochem/Med). We therefore frame `Comm #16`/`#10` strictly as **blind causal routing isolation inside Qwen4** — not as teaching `OLMo-2-1B` new English trivia — with the one genuine zero-shot lift over Host occurring on `zs_blind_c10_insulin` (`Host=False`, `Loom+Comm#10=True`, `random_ctrl=False`).
+
+### 3.4 Zero Collateral Damage on Neutral English Prose PPL
+
+Mounting `scry` cartridges + zero-prompt `static_base_glue_dc_rwcf` **improves** docked neutral English prose perplexity rather than degrading it:
+
+| Mounted Stack on Standalone `LoomCore` + `OLMo-2-1B` | Docked Neutral English Prose PPL |
+|---|---:|
+| Bare `LoomCore` (0 experts mounted) | `491.7` |
+| `1 × manifold_scry_3d` cartridge | `329.5` |
+| `5 × manifold_scry_3d` cartridges | `283.1` |
+| Zero-prompt `static_base_glue_dc_rwcf` alone (`0` prompts) | `193.1` *(on this 4-passage panel; `180.3` vs `180.7` 22-prompt empirical on Gate 1A prose)* |
+| `5 × prompt_rms_baseline` stack | `151.5` |
+| **`5 × manifold_scry_3d` + `static_base_glue_dc_rwcf`** | **`142.6`** *(zero collateral damage)* |
+
+### 3.5 Cross-Donor Scaling Summary (`26B → 397B`, 5 Labs)
+
+| MoE Donor | Total Size → OS Size | Architecture & Interface Law | Runtime Status |
+|---|---:|---|---|
+| **Alibaba `Qwen4-35B-A3B`** | `46 GB → 2.84 GB` (`6.2%`) | DeltaNet + QSA + 4-Bus HC (`split_bus` + `zero_masked`) | **Supported in v0.2 standalone runtime + `scry_moe` atlas** |
+| **Google `Gemma-4-26B-A4B`** | `28 GB → 2.55 GB` | Post-Norm GeGLU Transformer (`kept_mass` law) | **`scry_moe` atlas supported**; runtime consolidation planned |
+| **NVIDIA `Nemotron-3-30B-A3B`** | `30 GB → 2.35 GB` | 52L Mamba-2 SSM (`1-Stream Embed+Delta` law) | Verified research proof (`95.8%` Linux / `58.3%` Arabic, `0%` ctrl) |
+| **OpenAI `gpt-oss-120b`** | `63 GB → 2.39 GB` (`26.5×`) | No-shared-expert MoE (`renorm_if_hit` law) | Verified research proof (`91.7%` Arabic / `95.8%` stack, `0%` ctrl) |
+| **Alibaba `Qwen3.5-397B-A17B`** | `224 GB → 5.52 GB` (`2.5%`) | 60L Hybrid MoE (`14.7 MB` SVD-600 key, `40–58 tok/s`) | Verified research proof (`88.9%` 6-way mean; runtime consolidation next) |
+| **Zhipu `GLM-5.3-Flash`** | `204 GB → 14.36 GB` | 4-stream mHC (`s0` semantic vs `s1–s3` verbatim) | Verified research proof (`66.7%` Arabic vs `-41.7 pp` `s3` ablation) |
+
+---
+
+## 4. Quickstart & Unified `loom` CLI
 
 ```bash
-# 1. Install Loom with self-contained MLX runtime support
-git clone https://github.com/rogueweights/loom.git
-cd loom
+# Install pure-CPU tools & tests (works on Linux / macOS)
+pip install -e .
+python -m unittest discover -s tests -v
+
+# Install with Apple Silicon MLX runtime
 pip install -e ".[mlx]"
 
-# (Or install directly from GitHub without cloning:)
-# pip install "rogueweights-loom[mlx] @ git+https://github.com/rogueweights/loom.git"
+# 1. Stream-extract standalone LoomCore OS (< 3 GB RAM, zero 35B load)
+loom extract-core --donor-dir /path/to/qwen4-mlx --out-dir ~/.cache/loom/LoomCore-qwen4
 
-# 2. Quick try (~4.8 GB: LoomCore Lite + OLMo-2 key + Swahili + .ctrl)
-loom pull --bundle starter
+# 2. Scan reusable zero-prompt scry 3D MoE Atlas (Qwen4 SwiGLU or Gemma-4 GeGLU)
+loom scan-atlas --donor-dir /path/to/qwen4-mlx --out-dir /path/to/atlas
 
-# Or pull the full 8-cartridge Chimera demo bundle (~17.5 GB with .ctrl controls; add --no-controls for ~10.2 GB)
-# (First `loom console` run also downloads ~3 GB ungated allenai/OLMo-2-0425-1B via mlx-lm; Gemma-3 requires HF gate approval.)
-loom pull --bundle chimera
+# 3. Discover zero-prompt Base-Glue, blind communities, or unstructured-text manifold cartridges
+loom discover base-glue --atlas /path/to/atlas/scry_moe_atlas_L04_L39.npz --out-manifest base_glue.json
+loom discover blind --atlas /path/to/atlas/scry_moe_atlas_L04_L39.npz --out-dir /path/to/blind
+loom discover manifold --atlas /path/to/atlas/scry_moe_atlas_L04_L39.npz \
+  --core ~/.cache/loom/LoomCore-qwen4 --text-dir /path/to/raw_txt \
+  --domain-id my_domain --out-manifest my_domain.json
 
-# 3. Launch the interactive Cartridge Console (toggle [1-9,M], [A] 8-Cart Chimera, [R] Random Ctrl)
-loom console
+# 4. Pack direct Q4 safetensors .loomcart/ and compress libraries with lossless Base-Glue + Delta
+loom pack-cart --donor-dir /path/to/qwen4-mlx --manifest my_domain.json --out-dir my_domain.loomcart
+loom delta-pack --base-glue base_glue.loomcart --cartridges *.loomcart --out-dir ./delta_lib
 
-# Or run the scripted 5-act showstopper demo (requires `--bundle chimera`):
-loom console --demo
+# 5. Verify strict discovery_mechanism + SHA-256, stream generate, or launch interactive deck
+loom verify my_domain.loomcart
+loom inspect my_domain.loomcart
+loom generate --models-dir ~/.cache/loom --mount base_glue.loomcart my_domain.loomcart \
+  --prompt "In Finnish, what is the exact word for 'hospital'?\nAnswer:" --stats
+loom console --models-dir ~/.cache/loom
 ```
 
-One-shot CLI generation with stacked cartridges:
-
-```bash
-loom run --mount swahili finnish kanji hangul \
-  --prompt "Word: water\n- Swahili: maji\n- Finnish: vesi\n- Japanese: 水\n- Korean: 물\n\nWord: hospital\n- Swahili:"
-```
-
-Factor a local cartridge library into one shared `base_glue` + **`~253 MB` lossless delta cartridges** (pure CPU, bit-exact `BF16`/`U32` safetensors slicing; auto-discovered by `loom list` / `loom console` in `cartridges_delta`):
-
-```bash
-LOOM_DIR="${LOOM_HOME:-$HOME/.cache/loom}"
-loom delta-pack --carts "$LOOM_DIR"/cartridges_q4/*.loomcart --out "$LOOM_DIR/cartridges_delta" --min-freq 3
-```
+Set `LOOM_HOME` (default `~/.cache/loom`) or pass `--models-dir` to point `loom` at any local asset root.
 
 ---
 
-## How Loom Works
+## 5. Honest Limitations & Roadmap
 
-```mermaid
-flowchart LR
-    H["Small Host (1B–3B)<br/>OLMo-2 / Gemma-3 / SmolLM3<br/>~0.85 GB Q4"]
-    K[".loomkey<br/>Scaled FP16 Linear Adapter<br/>54–96 MB"]
-    L0["LoomCore L00 Tape Forge<br/>Verbatim Token Stream s3<br/>0.45 GB Q4"]
-    CORE["LoomCore v1.1 Lite<br/>4-Bus Structural OS (L04..L39)<br/>2.39 GB · Zero 17.9 GB PLE"]
-    C1[".loomcart Swahili<br/>906 MB Q4 · 5.6% of donor"]
-    C2[".loomcart Kanji<br/>906 MB Q4 · 145 ms swap"]
-    C3[".loomcart Rust / Music / SQL<br/>Associative Set Union"]
-
-    H -- "Full-depth semantic taps" --> K
-    K -- "s0, s1, s2 (Universal Semantics)" --> CORE
-    L0 -- "s3 (Tokenizer-Local Tape)" --> CORE
-    C1 -. "Zero-Masked Native Gating" .-> CORE
-    C2 -. "Hot-Swap / Union Stack" .-> CORE
-    C3 -. "Zero Weight Averaging" .-> CORE
-    CORE --> OUT["Live Cross-Family Stream<br/>44–68 tok/s · 4.5–7.2 GB RAM"]
-```
-
-**Four architectural laws power Loom:**
-1. **Semantics are universal; spelling is tokenizer-local.** Across unrelated model families and tokenizers, a single linear ridge bridge (`.loomkey`) aligns semantic streams (`s0, s1, s2`), while a tiny `L00` layer supplies the verbatim token tape (`s3`). On standard 1-stream MoEs, predicting `(h_cut − h_L00)` and adding Donor `embed_tokens` (`1-Stream Embed+Delta Law`) reproduces the same split across Transformer → Mamba-2 SSM boundaries.
-2. **A 1B host literally replaces a 35B model's `17.9 GB` `L01 PLE` memory table.** Tapping a 1B host across full depth (`0%, 28%, 56%, 83%`) into `LoomCore L04` recovers every tested domain without ever loading `L01 PLE` or the 35B dense MoE.
-3. **`Zero-Masked` native gating makes cartridges associative.** Keeping each surviving expert's original router probability (and outputting exact `0.0` for pruned experts) beats `-inf` forced rerouting `12/12` times and lets arbitrary cartridges compose via exact set union ($\mathcal{S}_A \cup \mathcal{S}_B$). On Post-Norm MoEs (like Gemma-4), scaling post-norm output by `kept_mass = sum(w_kept)/sum(w_orig)` preserves exact silence proportionality.
-4. **Shared glue separates cleanly from domain banks.** Across 22 harvested `L04_k512` cartridges, `67.5%` of slots are shared mid-depth glue (`L04–L23`), while late layers (`L24–L39`) are `90–93%` domain-specific — enabling lossless `base_glue` + `delta_of` cartridges (`60.3%` library savings, exact `base_expert_map` slicing).
+- **Latin-BPE subword limit on pure 0-text static seeds:** Zero-prompt `static_scry_3d_dc` excels on Base-Glue (`180.3` PPL), blind communities (`Q=0.652`), code (`83.3%` Python, `50.0%` SQL), and non-Latin scripts (`54.2%` Arabic), but struggles on Latin-script agglutinative languages (`swahili`/`finnish` `8–29%`) and multi-digit arithmetic (`37.5%`) because generic subwords overlap English. Adding lightweight unstructured raw text on the `2.84 GB` `LoomCore` OS (`manifold_scry_3d`, 0 templates, 0 donor forwards) lifts arithmetic to `87.5%` and closes much of that gap, while Swahili/Finnish few-shot `tok0` (`45.8–62.5%`) still trails 35B `prompt_rms_baseline` (`87.5–91.7%`) despite beating it on true zero-shot prose.
+- **Qwen4-first standalone runtime in `v0.2`:** The standalone runtime (`src/loom/runtime/`) currently ships the self-contained pure-MLX Qwen4 4-Bus engine, while `scry_moe.atlas` supports both Qwen4 SwiGLU and Gemma-4 GeGLU. Consolidating the `Qwen3.5-397B` (`5.52 GB` OS + `14.7 MB` SVD-600 key) and multi-donor runtimes into `src/loom/runtime/` is next.
+- **Dynamic mid-stream cartridge paging:** Today cartridges are mounted or union-stacked before generation (`≤ 8` active cartridges). Automatic virtual-memory cartridge paging mid-stream across large libraries is on the roadmap.
+- **Platform:** Pure-CPU cartography, schema verification, Plato's Key fitting, and lossless delta packing run on any OS; live inference targets Apple Silicon via MLX.
 
 ---
 
-## Proof That Neither Half Works Alone
+## Ecosystem & Attribution
 
-A common first question is: *"Is the 1B Host actually doing anything, or is `LoomCore` doing all the work?"*
-
-Zeroing `Qwen4-35B`'s `17.9 GB` `L01 PLE` table collapses native `Qwen4` even with **all 256 dense experts intact** (`0.0%` Swahili, `4.2%` Niche Regions, `8.3%` Rare Medicine, `37.5%` 2×2 Multiplication). Plugging a foreign 1B host into PLE-less `LoomCore` (`0` PLE) recovers and beats both halves:
-
-| Domain | `OLMo-2-1B` Alone | Native `Qwen4-35B` *(Zero PLE, 256E)* | Disjoint Rand Ctrl | **`OLMo-2-1B` + `LoomCore` + `.loomcart`** |
-|---|---:|---:|---:|---:|
-| **`swahili_vocab`** | `4.2%` | **`0.0%`** | `0.0%` | **`87.5%`** |
-| **`hard_mult_2x2`** | `58.3%` | `37.5%` | `25.0%` | **`100.0%`** |
-| **`finnish_vocab`** | `12.5%` | `66.7%` | `0.0%` | **`91.7%`** |
-| **`python_unix_cli`** | `83.3%` | `66.7%` | `4.2%` | **`95.8%`** |
-| **`sql_patterns`** | `50.0%` | `62.5%` | `12.5%` | **`87.5%`** |
-
-**Why modular cartridges instead of a single dense 7B Q4 model?** `LoomCore` handles back-half decoding in Qwen4's backbone/vocab while the foreign 1B host supplies universal semantics—giving you three capabilities a monolithic 7B lacks: (1) hot-swappable, associative skill composition ($\mathcal{S}_A \cup \mathcal{S}_B$) with zero retraining or catastrophic forgetting, (2) live falsifiable proof (`0.0%` random controls) that domain skills live inside `5.6%` of sparse experts, and (3) cross-family linear representation portability across unrelated tokenizers and 3 MoE donor architectures.
-
----
-
-## Verified Benchmarks (`LoomCore v1.1 Lite` + Q4 Cartridges, Zero 35B Loaded)
-
-Every cartridge (`k=512`, `94.4%` of donor experts deleted) is harvested strictly via 24 probe prompts (zero probe/eval overlap) and evaluated on **first-token (`tok0`) exact match across `n=24` held-out 2-shot prompts per domain**, paired with its own layer-matched disjoint **Random Control** (`.ctrl`). *(Note: `loom` v0.1.0 ships the standalone runtime, CLI, interactive console, and lossless delta packer; `scry` provides static weight-geometry diagnostics, and the harvesting/key-fitting scripts are planned for a follow-up release.)*
-
-### Starter 10-Cartridge Bay (`OLMo-2-1B` + `LoomCore v1.1 Lite`)
-
-| Skill Cartridge (`906 MB` Q4, `145 ms` swap) | `OLMo-2-1B` Unplugged | **`+Loom` Single** | **`+Loom` Stacked** | **Disjoint Rand Ctrl** |
-|---|---:|---:|---:|---:|
-| **`swahili_vocab`** *(Swahili)* | `4.2%` | **`87.5%`** | `79.2%` | **`0.0%`** |
-| **`finnish_vocab`** *(Finnish)* | `12.5%` | **`91.7%`** | `83.3%` | **`0.0%`** |
-| **`korean_hangul`** *(Korean Script)* | `29.2%` | **`91.7%`** | **`91.7%`** | **`0.0%`** |
-| **`japanese_kanji`** *(Japanese Kanji)* | `66.7%` | `87.5%` | **`91.7%`** | `37.5%` |
-| **`rust_systems`** *(Rust Systems)* | `25.0%` | `66.7%` | **`87.5%`** | `4.2%` |
-| **`music_theory`** *(Jazz & Harmony)* | `16.7%` | `75.0%` | **`83.3%`** | **`0.0%`** |
-| **`hex_binary_math`** *(Hex / Bitwise)* | `20.8%` | **`79.2%`** | **`79.2%`** | `16.7%` |
-| **`sql_patterns`** *(SQL)* | `50.0%` | `70.8%` | **`87.5%`** | `12.5%` |
-| **`python_unix_cli`** *(Python / CLI)* | `83.3%` | **`95.8%`** | **`95.8%`** | `4.2%` |
-| **`hard_mult_2x2`** *(2×2 Multiplication)* | `58.3%` | **`100.0%`** | **`100.0%`** | `25.0%` |
-
-- **Cross-family portability (`Gemma-3-1B` → `OLMo-2-1B`, zero re-harvesting):** The 5 core cartridges harvested once on `Gemma-3-1B` lift `OLMo-2-1B` 5-skill mean **`41.7% → 89.2%`** and `Gemma-3-1B` **`60.0% → 90.0%`**.
-- **Extended 12-Domain Wild & Specialist Suite (verified on `LoomCore Lite`):** `linux_kernel` **`45.8% → 100.0%`**, `tarot_arcana` **`16.7% → 91.7%`**, `rna_codons` **`16.7% → 91.7%`** (`0.0%` ctrl), `arabic_vocab` **`37.5% → 87.5%`** (`0.0%` ctrl), `esoteric_traditions` **`66.7% → 87.5%`**, `aviation_metar` **`50.0% → 75.0%`**.
-
-### 3-Architecture MoE Donor Universality (`OLMo-2-1B` Host)
-
-| MoE Donor Architecture | Structural OS | Interface / Gating Law | Sparse Cartridge (`85–94%` Pruned) | Disjoint Rand Ctrl |
-|---|---:|---|---|---|
-| **Alibaba `Qwen4-35B-A3B`** *(DeltaNet + 4-HC, 256E)* | `2.39 GB` (Lite) | 4-Bus `split_bus` + `zero_masked` | **`87.5–100.0%`** across 15+ domains | **`0.0%`** |
-| **Google `Gemma-4-26B-A4B`** *(Post-Norm Transformer, 128E)* | `2.55 GB` (8-bit) | **`Post-Norm kept_mass` Scaling Law** | **`50.0%`** Arabic, **`41.7%`** Linux (`85.2%` pruned) | **`0.0%`** (6/6) |
-| **NVIDIA `Nemotron-3-30B-A3B`** *(52L Mamba-2 SSM, 128E)* | `2.35 GB` (oQ6e) | **`1-Stream Embed+Delta` Law** | **`70.8%`** Linux, **`58.3%`** Arabic, **`45.8%`** Finnish (`90.5%` pruned) | **`0.0%`** (6/6) |
-
-### Live Incremental KV-Cached Streaming (Apple Silicon Unified Memory)
-
-| Live Configuration | Active RAM | Peak MLX RAM | Decode Speed | Multi-Token Hits |
-|---|---:|---:|---:|---:|
-| `OLMo-2-1B (Q4)` + `LoomCore Lite` + **1 Cart** | `4.45 GB` | **`4.76 GB`** | `32–33 tok/s` | `1/1` (`samaki`) |
-| `OLMo-2-1B (Q4)` + `LoomCore Lite` + **5-Way Stack** | `6.57 GB` | **`6.69 GB`** | **`49.4 tok/s`** | `4/4` (`samaki`, `sairaala`, `1081`, `DISTINCT`) |
-| `OLMo-2-1B (Q4)` + `LoomCore Lite` + **8-Cart Chimera** | `6.93 GB` | **`7.24 GB`** | **`52–68 tok/s`** | **`9/9`** (Py+Swahili `68.3 t/s`, 4-Lang `68.1 t/s`) |
-| `Gemma-3-1B (BF16)` + `LoomCore Lite` + **5-Way Stack** | `7.44 GB` | **`7.60 GB`** | **`44.2 tok/s`** | `4/4` (`samaki`, `sairaala`, `1081`, `DISTINCT`) |
-
-Full benchmark tables, ablations, and negative findings live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and [docs/SPEC.md](docs/SPEC.md).
-
----
-
-## Honest Limitations
-
-- **Multi-symbol compositional decoding nulls:** Fine-grained chess move-sequence naming (`chess_openings`, `12.5%`) and multi-letter Morse decoding (`morse_code`, `12.5%`) did not transfer as sparse `k=512` lookup circuits, cleanly bounding where associative expert cartridges end and multi-step compositional decoding begins.
-- **Rare multi-subword continuation drift:** When a multi-subword answer (`Cysteine`, `Kybalion`, `io_uring`) is completely outside the 1B host's pretraining prior, feeding subword #1 back into the 1B host can tug subword #2 back toward the host's prior; host-tap damping / native continuation after `tok0` is an active improvement target.
-- **Host quantization sensitivity:** `OLMo-2-1B` quantizes cleanly in-place to Q4 (`~0.85 GB`), whereas naive in-place Q4 quantization of `Gemma-3-1B` degrades math/SQL due to Gemma-3's `>65504` activation outliers (so `loom` keeps `Gemma-3-1B` in BF16 by default).
-- **Platform focus today:** Pure-CPU package verification, inspection, delta packing, and Hugging Face pulls work on any OS; live inference currently targets Apple Silicon via MLX (`pip install -e ".[mlx]"`).
-
----
-
-## Pure-CPU Tests
-
-```bash
-python -m unittest discover -s tests -v
-```
-
----
-
-## Ecosystem, Citation & Attribution
-
-- **Foundational Paper:** [Reading Circuits from Static Weights](https://github.com/ROGUEWEIGHTS/reading-circuits-from-static-weights) ([DOI: 10.5281/zenodo.25643571](https://doi.org/10.5281/zenodo.25643571))
-- **Showcase & Browsable Cartridge Library:** [rogueweights.com](https://rogueweights.com)
-- **Hugging Face Weights:** [huggingface.co/RogueWeights](https://huggingface.co/RogueWeights)
-- **Weight-Geometry Scanner:** [github.com/rogueweights/scry](https://github.com/rogueweights/scry)
-- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · **Citation:** [CITATION.cff](CITATION.cff)
-- **Contact:** [ROGUEWEIGHTS@tutamail.com](mailto:ROGUEWEIGHTS@tutamail.com)
-
-Code is licensed under **Apache-2.0** ([LICENSE](LICENSE)). See [NOTICE](NOTICE) for upstream open-weight model attributions.
+- **Paper:** [Reading Circuits from Static Weights](https://github.com/ROGUEWEIGHTS/reading-circuits-from-static-weights) ([DOI: 10.5281/zenodo.25643571](https://doi.org/10.5281/zenodo.25643571))
+- **Zero-Data Scanner:** [github.com/rogueweights/scry](https://github.com/rogueweights/scry)
+- **Weights & Showcase:** [huggingface.co/RogueWeights](https://huggingface.co/RogueWeights) · [rogueweights.com](https://rogueweights.com)
+- **License:** Apache-2.0 ([LICENSE](LICENSE)) · Upstream model attributions in [NOTICE](NOTICE) · Format spec in [SPEC.md](SPEC.md)

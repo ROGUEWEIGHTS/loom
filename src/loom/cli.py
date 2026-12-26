@@ -1,6 +1,6 @@
-# Depends on: __future__, argparse, json, pathlib, sys, loom.catalog, loom.hub, loom.schema, lazy MLX runtime/console.
-# Provides: Unified public `loom` CLI (console, pull, list, inspect, verify, run, pack).
-"""Public CLI for RogueWeights Loom (`loom console`, `loom pull`, `loom list`, `loom verify`, `loom run`)."""
+# Depends on: __future__, argparse, json, pathlib, sys, typing, numpy, loom.pack.{bridge,delta,schema}, loom.runtime.catalog, loom.scry_moe.{communities,discovery,graph}.
+# Provides: Unified `loom` CLI covering the full scry -> Loom lifecycle (extract-core, scan-atlas, discover, pack-cart, delta-pack, fit-key, inspect, verify, list, generate, console).
+"""Unified CLI for RogueWeights Loom (`scry -> LoomCore -> .loomcart`)."""
 
 from __future__ import annotations
 
@@ -8,74 +8,247 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from typing import Any
+
+import numpy as np
 
 from loom import __version__
-from loom.catalog import HOST_SPECS, discover_loom_assets
-from loom.hub import BUNDLES, DEFAULT_HF_ORG, pull_cartridges, pull_core, pull_key, resolve_cartridge_names
-from loom.schema import validate_package
+from loom.pack.schema import SCHEMA_VERSION, validate_package
+from loom.runtime.catalog import HOST_SPECS, discover_loom_assets
+
+
+def _pkg_summary(pkg_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
+    files = m.get("files", {})
+    total_bytes = sum(int(v.get("bytes", 0)) for v in files.values())
+    pruning = m.get("pruning", {})
+    k_kept = pruning.get("k_kept")
+    if k_kept is None and isinstance(m.get("expert_map"), dict):
+        k_kept = sum(len(v) for v in m["expert_map"].values())
+    return {
+        "package": pkg_dir.name,
+        "kind": m.get("kind"),
+        "schema_version": m.get("schema_version"),
+        "domain_id": m.get("domain_id"),
+        "discovery_mechanism": m.get("discovery_mechanism") or pruning.get("discovery_mechanism"),
+        "k_kept": k_kept,
+        "delta_of": m.get("delta_of"),
+        "footprint_mb": round(total_bytes / 1e6, 2),
+        "n_files": len(files),
+    }
+
+
+def _cmd_verify(args: argparse.Namespace) -> None:
+    m = validate_package(args.path, strict_mechanism=not args.allow_legacy)
+    info = _pkg_summary(args.path, m)
+    print(
+        f"PASS: {info['package']} | kind={info['kind']} | mech={info['discovery_mechanism']} "
+        f"| k={info['k_kept']} | delta_of={info['delta_of']} | {info['footprint_mb']:.2f} MB | SHA-256 OK"
+    )
+
+
+def _cmd_inspect(args: argparse.Namespace) -> None:
+    m = validate_package(args.path, strict_mechanism=not args.allow_legacy) if args.verify else json.loads((args.path / "manifest.json").read_text())
+    out = _pkg_summary(args.path, m)
+    if args.full:
+        out["manifest"] = m
+    print(json.dumps(out, indent=2))
 
 
 def _cmd_list(args: argparse.Namespace) -> None:
-    assets = discover_loom_assets(args.loom_dir, host_key=args.host)
+    assets = discover_loom_assets(args.models_dir, host_key=args.host)
     if args.json:
-        out = {
+        print(json.dumps({
             "loom_dir": str(assets["loom_dir"]),
             "core_dir": str(assets["core_dir"]) if assets["core_dir"] else None,
             "host": assets["host"].key,
             "key_dir": str(assets["key_dir"]) if assets["key_dir"] else None,
-            "slots": [
-                {
-                    "key": s.key, "domain_id": s.domain_id, "label": s.label, "tag": s.tag,
-                    "available": s.available, "has_ctrl": s.has_ctrl, "size_mb": s.size_mb, "bits": s.bits,
-                }
-                for s in assets["slots"]
-            ],
-        }
-        print(json.dumps(out, indent=2))
+            "cartridges": assets["all_cartridges"],
+        }, indent=2))
         return
     print(f"Loom Home : {assets['loom_dir']}")
-    print(f"LoomCore  : {assets['core_dir'] or '(not downloaded — run `loom pull`)'}")
-    print(f"Host Key  : {assets['key_dir'] or f'(missing for {args.host} — run `loom pull --host {args.host}`)'}")
-    print("\nCartridge Bay:")
-    for s in assets["slots"]:
-        st = f"READY ({s.size_mb:.0f} MB Q{s.bits}{', +ctrl' if s.has_ctrl else ''})" if s.available else "not pulled"
-        print(f"  [{s.key.upper()}] {s.label:10s} ({s.domain_id:16s})  {st}")
+    print(f"LoomCore  : {assets['core_dir'] or '(not found)'}")
+    print(f"Host Key  : {assets['key_dir'] or f'(missing for {args.host})'}")
+    print(f"\nDiscovered Cartridges ({len(assets['all_cartridges'])}):")
+    for c in assets["all_cartridges"]:
+        print(f"  {c['domain_id']:20s} | mech={c['discovery_mechanism']:20s} | k={c['k_kept']:4d} | Q{c['bits']} {c['size_mb']:6.1f} MB | {c['name']}")
 
 
-def _cmd_pull(args: argparse.Namespace) -> None:
-    if not args.skip_core:
-        p = pull_core(variant=args.core_variant, loom_dir=args.loom_dir, hf_org=args.hf_org, verify_sha=not args.no_verify)
-        print(f"[OK] LoomCore verified at {p}")
-    if not args.skip_key:
-        kp = pull_key(args.host, loom_dir=args.loom_dir, hf_org=args.hf_org, verify_sha=not args.no_verify)
-        print(f"[OK] Host .loomkey verified at {kp}")
-    targets = list(args.cartridges) if args.cartridges else [args.bundle]
-    paths = pull_cartridges(targets, include_controls=not args.no_controls, loom_dir=args.loom_dir, hf_org=args.hf_org, verify_sha=not args.no_verify)
-    for cp in paths:
-        print(f"[OK] Cartridge verified at {cp}")
+def _cmd_extract_core(args: argparse.Namespace) -> None:
+    from loom.pack.streamer_io import extract_loomcore
+
+    man = extract_loomcore(args.donor_dir, args.out_dir, donor_id=args.donor_id)
+    print(json.dumps(man, indent=2))
 
 
-def _cmd_verify(args: argparse.Namespace) -> None:
-    m = validate_package(args.path)
-    print(f"PASS: {args.path.name} (kind={m.get('kind')}, files={len(m.get('files', {}))}, SHA-256 verified)")
+def _cmd_scan_atlas(args: argparse.Namespace) -> None:
+    from loom.scry_moe.atlas import extract_static_moe_atlas
+
+    meta = extract_static_moe_atlas(
+        args.donor_dir, args.out_dir,
+        layer_start=args.layer_start, layer_end=args.layer_end,
+        rank=args.rank, core_dir=args.core_dir,
+    )
+    print(json.dumps(meta, indent=2))
 
 
-def _cmd_inspect(args: argparse.Namespace) -> None:
-    m = validate_package(args.path) if args.verify else json.loads((args.path / "manifest.json").read_text())
-    print(json.dumps(m, indent=2))
+def _cmd_discover_base_glue(args: argparse.Namespace) -> None:
+    from loom.scry_moe.discovery import make_layer_matched_random_control, select_budgeted_experts
+    from loom.scry_moe.graph import build_dc_cleaned_circuit_graph, predict_static_base_glue
+
+    atlas = np.load(args.atlas)
+    u_out, s_out, u_in, s_in, r_unit = atlas["u_out"], atlas["s_out"], atlas["u_in"], atlas["s_in"], atlas["r_unit"]
+    l0 = int(atlas["layer_indices"][0])
+    n_l, n_e = int(u_out.shape[0]), int(u_out.shape[1])
+    g = build_dc_cleaned_circuit_graph(u_out, s_out, u_in, s_in, r_unit)
+    scores = predict_static_base_glue(g["a_rw_dc"], g["a_cf_dc"], n_l, n_e)
+    emap = select_budgeted_experts(scores, layer_offset=l0, n_layers=n_l, n_experts=n_e, k_total=args.k_total, min_per_layer=args.min_per_layer)
+    cmap = make_layer_matched_random_control(emap, n_experts=n_e)
+    manifest = {
+        "schema_version": SCHEMA_VERSION, "kind": "loomcart",
+        "cartridge_role": "base_glue", "domain_id": "base_glue",
+        "discovery_mechanism": "static_scry_3d_dc",
+        "description": "Zero-prompt DC-cleaned static scry Base-Glue (dc_out_rw_plus_cf)",
+        "routing_policy": "zero_masked", "weights_included": False,
+        "pruning": {"discovery_mechanism": "static_scry_3d_dc", "k_kept": sum(len(v) for v in emap.values())},
+        "expert_map": {str(k): v for k, v in emap.items()},
+        "control_map": {str(k): v for k, v in cmap.items()},
+        "leakage_audit": {"probe_eval_overlap": 0}, "files": {},
+    }
+    args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
+    args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"Wrote static_scry_3d_dc Base-Glue manifest (k={manifest['pruning']['k_kept']}) -> {args.out_manifest}")
+
+
+def _cmd_discover_blind(args: argparse.Namespace) -> None:
+    from loom.scry_moe.communities import auto_label_communities_from_wu, discover_blind_communities
+    from loom.scry_moe.graph import build_dc_cleaned_circuit_graph, predict_static_base_glue
+
+    atlas = np.load(args.atlas)
+    u_out, s_out, u_in, s_in = atlas["u_out"], atlas["s_out"], atlas["u_in"], atlas["s_in"]
+    r_unit, e_3d = atlas["r_unit"], atlas["e_3d"]
+    l0 = int(atlas["layer_indices"][0])
+    n_l, n_e = int(u_out.shape[0]), int(u_out.shape[1])
+    g = build_dc_cleaned_circuit_graph(u_out, s_out, u_in, s_in, r_unit)
+    glue_sc = predict_static_base_glue(g["a_rw_dc"], g["a_cf_dc"], n_l, n_e)
+    base_mask = np.zeros(n_l * n_e, dtype=bool)
+    base_mask[np.argsort(-glue_sc, kind="stable")[: int(round(args.glue_frac * n_l * n_e))]] = True
+
+    res = discover_blind_communities(
+        u_out=u_out, s_out=s_out, e_3d=e_3d, r_unit=r_unit,
+        a_rw=g["a_rw_dc"], a_cf=g["a_cf_dc"], base_glue_mask=base_mask,
+        layer_offset=l0, n_clusters=args.n_clusters,
+    )
+    if "wu_top_signed_ids" in atlas.files:
+        tok = None
+        if args.tokenizer_dir is not None:
+            from loom.runtime.engine import _load_tokenizer
+            tok = _load_tokenizer(args.tokenizer_dir)
+        res["communities"] = auto_label_communities_from_wu(res["communities"], atlas["wu_top_signed_ids"], tok)
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    out_p = args.out_dir / "blind_communities.json"
+    out_p.write_text(json.dumps(res, indent=2) + "\n")
+    print(f"Discovered {res['n_communities']} blind communities (Q={res['modularity_q']:.4f}) -> {out_p}")
+
+
+def _cmd_discover_manifold(args: argparse.Namespace) -> None:
+    from loom.scry_moe.manifold import discover_manifold_manifest
+
+    man = discover_manifold_manifest(
+        atlas_path=args.atlas, core_dir=args.core, text_dir=args.text_dir,
+        out_manifest=args.out_manifest, domain_id=args.domain_id,
+        base_glue_cart=args.base_glue, dc_graph_path=args.dc_graph,
+        k_total=args.k_total, min_per_layer=args.min_per_layer, glue_quota=args.glue_quota,
+    )
+    print(f"Wrote manifold_scry_3d manifest (k={man['pruning']['k_kept']}, 0 donor fwd) -> {args.out_manifest}")
+
+
+def _cmd_pack_cart(args: argparse.Namespace) -> None:
+    from loom.pack.streamer_io import pack_q4_cartridge_from_shards
+
+    man_in = json.loads(args.manifest.read_text())
+    man = pack_q4_cartridge_from_shards(
+        args.donor_dir, man_in, args.out_dir, bits=args.bits, group_size=args.group_size, use_control_map=args.control,
+    )
+    print(json.dumps(_pkg_summary(args.out_dir, man), indent=2))
+
+
+def _cmd_delta_pack(args: argparse.Namespace) -> None:
+    from loom.pack.delta import pack_base_and_delta_cartridges
+
+    rep = pack_base_and_delta_cartridges(
+        args.cartridges, args.out_dir, min_freq=args.min_freq,
+        base_glue_cart=args.base_glue, base_name=args.base_name, base_mechanism=args.base_mechanism,
+    )
+    print(json.dumps(rep, indent=2))
+
+
+def _cmd_fit_key(args: argparse.Namespace) -> None:
+    from loom.pack.bridge import build_and_save_loomkey
+
+    man = build_and_save_loomkey(
+        host_states_npz=args.host_states, donor_states_npz=args.donor_states,
+        out_dir=args.out_dir, mode=args.mode, dtype=args.dtype,
+    )
+    print(json.dumps({"out_dir": str(args.out_dir), "fit_metrics": man["fit_metrics"]}, indent=2))
+
+
+def _cmd_generate(args: argparse.Namespace) -> None:
+    import mlx.core as mx
+    from mlx_lm import load as load_lm
+    from loom.pack.quantize import quantize_host_in_memory
+    from loom.runtime.console import resolve_local_hf_snapshot
+    from loom.runtime.engine import LoomCoreRuntime
+    from loom.runtime.streamer import CrossFamilyStreamer
+
+    assets = discover_loom_assets(args.models_dir, host_key=args.host, core_override=args.core)
+    core_dir = args.core or assets["core_dir"]
+    key_dir = args.key or assets["key_dir"]
+    if core_dir is None:
+        raise SystemExit(f"Missing LoomCore. Pass --core or --models-dir (checked {assets['loom_dir']}).")
+    if not args.native and key_dir is None:
+        raise SystemExit(f"Missing .loomkey for {args.host}. Pass --key or --models-dir.")
+
+    prompt = args.prompt.replace("\\n", "\n")
+    stops = ("\n",) if args.stop_newline else ()
+    if args.native:
+        rt = LoomCoreRuntime(core_dir, load_l00_forge=True, verify_sha=args.verify_sha)
+        if args.mount:
+            rt.mount(*args.mount, use_control_map=args.control)
+        for _, piece in rt.stream_generate_native(prompt, max_tokens=args.max_tokens, stop_strings=stops):
+            sys.stdout.write(piece)
+            sys.stdout.flush()
+        sys.stdout.write("\n")
+        return
+
+    hspec = assets["host"]
+    host_m, host_tok = load_lm(resolve_local_hf_snapshot(hspec.repo) or hspec.repo)
+    if hspec.default_q4 and not args.bf16_host:
+        quantize_host_in_memory(host_m, bits=4, group_size=64)
+    mx.eval(host_m.parameters())
+
+    rt = LoomCoreRuntime(core_dir, load_l00_forge=True, verify_sha=args.verify_sha)
+    if args.mount:
+        rt.mount(*args.mount, use_control_map=args.control)
+
+    streamer = CrossFamilyStreamer(rt, host_m, host_tok, key_dir, use_compact_key=True)
+    stats: dict[str, Any] = {}
+    for _, piece in streamer.stream(prompt, max_tokens=args.max_tokens, stop_strings=stops, stats_out=stats):
+        sys.stdout.write(piece)
+        sys.stdout.flush()
+    sys.stdout.write("\n")
+    if args.stats:
+        stats["active_mlx_gb"] = round(mx.get_active_memory() / (1024 ** 3), 2)
+        stats["peak_mlx_gb"] = round(mx.get_peak_memory() / (1024 ** 3), 2)
+        stats["mounted_meta"] = rt.mounted_meta
+        print(json.dumps(stats, indent=2), file=sys.stderr)
 
 
 def _cmd_console(args: argparse.Namespace) -> None:
-    if args.pull:
-        _cmd_pull(argparse.Namespace(
-            loom_dir=args.loom_dir, host=args.host, bundle="chimera" if args.demo else "starter",
-            cartridges=[], core_variant="lite", hf_org=DEFAULT_HF_ORG,
-            skip_core=False, skip_key=False, no_controls=False, no_verify=False,
-        ))
-    from loom.console import LoomConsole
+    from loom.runtime.console import LoomConsole
 
     con = LoomConsole(
-        loom_dir=args.loom_dir, host_key=args.host, core_override=args.core,
+        loom_dir=args.models_dir, host_key=args.host, core_override=args.core,
         bf16_host=args.bf16_host, no_color=args.no_color, verify_sha=args.verify_sha,
     )
     if args.demo:
@@ -84,125 +257,128 @@ def _cmd_console(args: argparse.Namespace) -> None:
         con.run_interactive()
 
 
-def _cmd_delta_pack(args: argparse.Namespace) -> None:
-    from loom.delta import pack_base_and_delta_cartridges
-
-    rep = pack_base_and_delta_cartridges(
-        args.carts,
-        args.out,
-        min_freq=args.min_freq,
-        base_name=args.base_name,
-    )
-    print(json.dumps(rep, indent=2))
-
-
-def _cmd_run(args: argparse.Namespace) -> None:
-    import mlx.core as mx
-    from mlx_lm import load as load_lm
-    from loom.console import _resolve_local_hf_snapshot
-    from loom.quantize import quantize_host_in_memory
-    from loom.runtime import LoomCoreRuntime
-    from loom.streamer import CrossFamilyStreamer
-
-    assets = discover_loom_assets(args.loom_dir, host_key=args.host, core_override=args.core)
-    if assets["core_dir"] is None or assets["key_dir"] is None:
-        raise SystemExit("Missing LoomCore or .loomkey. Run `loom pull` first.")
-    doms = resolve_cartridge_names(args.mount) if args.mount else []
-    by_dom = {s.domain_id: s for s in assets["slots"]}
-    cart_paths = []
-    for d in doms:
-        sl = by_dom[d]
-        if not sl.available:
-            raise SystemExit(f"Cartridge {d!r} not found locally. Run `loom pull {d}`.")
-        if args.control and not sl.has_ctrl:
-            raise SystemExit(f"Random control (.ctrl) for {d!r} not found locally. Re-run `loom pull {d}` without --no-controls.")
-        cart_paths.append(sl.ctrl_dir if args.control else sl.cart_dir)
-
-    rt = LoomCoreRuntime(assets["core_dir"], load_l00_forge=True, verify_sha=args.verify_sha)
-    if cart_paths:
-        rt.mount(*cart_paths, use_control_map=args.control)
-    hspec = assets["host"]
-    host_m, host_tok = load_lm(_resolve_local_hf_snapshot(hspec.repo) or hspec.repo)
-    if hspec.default_q4 and not args.bf16_host:
-        quantize_host_in_memory(host_m, bits=4, group_size=64)
-    mx.eval(host_m.parameters())
-
-    streamer = CrossFamilyStreamer(rt, host_m, host_tok, assets["key_dir"], use_compact_key=True)
-    stats: dict = {}
-    stops = ("\n",) if args.stop_newline else ()
-    for _, piece in streamer.stream(args.prompt.replace("\\n", "\n"), max_tokens=args.max_tokens, stop_strings=stops, stats_out=stats):
-        sys.stdout.write(piece)
-        sys.stdout.flush()
-    sys.stdout.write("\n")
-    if args.stats:
-        print(json.dumps(stats, indent=2), file=sys.stderr)
-
-
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="loom", description="RogueWeights Loom — Plug-and-Play Knowledge Cartridges for Small LLMs")
+    ap = argparse.ArgumentParser(prog="loom", description="RogueWeights Loom — scry 3D MoE Cartography & LoomCore Runtime")
     ap.add_argument("--version", action="version", version=f"loom {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_ls = sub.add_parser("list", help="List local LoomCore, .loomkey, and .loomcart inventory")
-    p_ls.add_argument("--loom-dir", type=Path, default=None)
-    p_ls.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
-    p_ls.add_argument("--json", action="store_true")
-    p_ls.set_defaults(func=_cmd_list)
+    p = sub.add_parser("extract-core", help="Stream-extract standalone LoomCore OS (<3 GB RAM)")
+    p.add_argument("--donor-dir", type=Path, required=True)
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--donor-id", default=None)
+    p.set_defaults(func=_cmd_extract_core)
 
-    p_pl = sub.add_parser("pull", help="Download LoomCore, .loomkey, and Q4 .loomcart packs from Hugging Face Hub")
-    p_pl.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, polyglot, chimera, all)")
-    p_pl.add_argument("--bundle", default="starter", choices=sorted(BUNDLES))
-    p_pl.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
-    p_pl.add_argument("--core-variant", default="lite", choices=("lite", "q4"))
-    p_pl.add_argument("--loom-dir", type=Path, default=None)
-    p_pl.add_argument("--hf-org", default=DEFAULT_HF_ORG)
-    p_pl.add_argument("--skip-core", action="store_true")
-    p_pl.add_argument("--skip-key", action="store_true")
-    p_pl.add_argument("--no-controls", action="store_true")
-    p_pl.add_argument("--no-verify", action="store_true")
-    p_pl.set_defaults(func=_cmd_pull)
+    p = sub.add_parser("scan-atlas", help="Stream-extract zero-prompt scry 3D MoE Atlas")
+    p.add_argument("--donor-dir", type=Path, required=True)
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--layer-start", type=int, default=None)
+    p.add_argument("--layer-end", type=int, default=None)
+    p.add_argument("--rank", type=int, default=16)
+    p.add_argument("--core-dir", type=Path, default=None)
+    p.set_defaults(func=_cmd_scan_atlas)
 
-    p_vf = sub.add_parser("verify", help="Verify SHA-256 integrity of a .loomcore, .loomkey, or .loomcart directory")
-    p_vf.add_argument("path", type=Path)
-    p_vf.set_defaults(func=_cmd_verify)
+    p_disc = sub.add_parser("discover", help="Discover Base-Glue, blind communities, or manifold cartridges")
+    dsub = p_disc.add_subparsers(dest="discover_cmd", required=True)
 
-    p_in = sub.add_parser("inspect", help="Print manifest.json of a Loom package")
-    p_in.add_argument("path", type=Path)
-    p_in.add_argument("--verify", action="store_true")
-    p_in.set_defaults(func=_cmd_inspect)
+    pb = dsub.add_parser("base-glue", help="Zero-prompt DC-cleaned static_scry_3d_dc Base-Glue")
+    pb.add_argument("--atlas", type=Path, required=True)
+    pb.add_argument("--out-manifest", type=Path, required=True)
+    pb.add_argument("--k-total", type=int, default=1330)
+    pb.add_argument("--min-per-layer", type=int, default=12)
+    pb.set_defaults(func=_cmd_discover_base_glue)
 
-    p_co = sub.add_parser("console", help="Launch interactive Cartridge Console (or --demo 45s showstopper)")
-    p_co.add_argument("--loom-dir", type=Path, default=None)
-    p_co.add_argument("--core", type=Path, default=None)
-    p_co.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
-    p_co.add_argument("--bf16-host", action="store_true")
-    p_co.add_argument("--demo", action="store_true")
-    p_co.add_argument("--fast", action="store_true")
-    p_co.add_argument("--pace", type=float, default=1.4)
-    p_co.add_argument("--pull", action="store_true", help="Auto-pull missing packages from Hugging Face before launching")
-    p_co.add_argument("--no-color", action="store_true")
-    p_co.add_argument("--verify-sha", action="store_true")
-    p_co.set_defaults(func=_cmd_console)
+    pl = dsub.add_parser("blind", help="Zero-prompt orthogonal-peeled blind community discovery")
+    pl.add_argument("--atlas", type=Path, required=True)
+    pl.add_argument("--out-dir", type=Path, required=True)
+    pl.add_argument("--n-clusters", type=int, default=24)
+    pl.add_argument("--glue-frac", type=float, default=0.145)
+    pl.add_argument("--tokenizer-dir", type=Path, default=None)
+    pl.set_defaults(func=_cmd_discover_blind)
 
-    p_rn = sub.add_parser("run", help="One-shot streaming generation with mounted .loomcart/ cartridges")
-    p_rn.add_argument("--prompt", required=True)
-    p_rn.add_argument("--mount", nargs="*", default=["swahili_vocab"], help="Cartridge names/keys/bundles")
-    p_rn.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
-    p_rn.add_argument("--loom-dir", type=Path, default=None)
-    p_rn.add_argument("--core", type=Path, default=None)
-    p_rn.add_argument("--bf16-host", action="store_true")
-    p_rn.add_argument("--control", action="store_true", help="Mount disjoint random control experts")
-    p_rn.add_argument("--max-tokens", type=int, default=32)
-    p_rn.add_argument("--stop-newline", action="store_true")
-    p_rn.add_argument("--verify-sha", action="store_true")
-    p_rn.add_argument("--stats", action="store_true")
-    p_rn.set_defaults(func=_cmd_run)
-    p_dp = sub.add_parser("delta-pack", help="Factor packed Q4 .loomcart/s into shared base_glue + lossless delta packs (pure CPU)")
-    p_dp.add_argument("--carts", nargs="+", type=Path, required=True)
-    p_dp.add_argument("--out", type=Path, required=True)
-    p_dp.add_argument("--min-freq", type=int, default=3)
-    p_dp.add_argument("--base-name", default="base_glue__qwen4_L04.loomcart")
-    p_dp.set_defaults(func=_cmd_delta_pack)
+    pm = dsub.add_parser("manifold", help="Unstructured-text manifold_scry_3d on 2.8 GB LoomCore OS")
+    pm.add_argument("--atlas", type=Path, required=True)
+    pm.add_argument("--core", type=Path, required=True)
+    pm.add_argument("--text-dir", type=Path, required=True)
+    pm.add_argument("--out-manifest", type=Path, required=True)
+    pm.add_argument("--domain-id", required=True)
+    pm.add_argument("--base-glue", type=Path, default=None)
+    pm.add_argument("--dc-graph", type=Path, default=None)
+    pm.add_argument("--k-total", type=int, default=512)
+    pm.add_argument("--min-per-layer", type=int, default=6)
+    pm.add_argument("--glue-quota", type=int, default=0)
+    pm.set_defaults(func=_cmd_discover_manifold)
+
+    p = sub.add_parser("pack-cart", help="Direct shard-streaming Q4 safetensors .loomcart/ slicer")
+    p.add_argument("--donor-dir", type=Path, required=True)
+    p.add_argument("--manifest", type=Path, required=True)
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--bits", type=int, default=4)
+    p.add_argument("--group-size", type=int, default=64)
+    p.add_argument("--control", action="store_true")
+    p.set_defaults(func=_cmd_pack_cart)
+
+    p = sub.add_parser("delta-pack", help="Lossless Base-Glue + Delta library compression (pure CPU)")
+    p.add_argument("--base-glue", type=Path, default=None)
+    p.add_argument("--cartridges", nargs="+", type=Path, required=True)
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--min-freq", type=int, default=3)
+    p.add_argument("--base-name", default="base_glue__qwen4_L04.loomcart")
+    p.add_argument("--base-mechanism", default=None)
+    p.set_defaults(func=_cmd_delta_pack)
+
+    p = sub.add_parser("fit-key", help="Pure-CPU per-bus ridge Plato's Key .loomkey builder")
+    p.add_argument("--host-states", type=Path, required=True)
+    p.add_argument("--donor-states", type=Path, required=True)
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--mode", default="split_bus", choices=("split_bus", "all4_native"))
+    p.add_argument("--dtype", default="float16", choices=("float16", "float32"))
+    p.set_defaults(func=_cmd_fit_key)
+
+    p = sub.add_parser("verify", help="Verify strict schema, discovery_mechanism, and SHA-256 digests")
+    p.add_argument("path", type=Path)
+    p.add_argument("--allow-legacy", action="store_true")
+    p.set_defaults(func=_cmd_verify)
+
+    p = sub.add_parser("inspect", help="Inspect package summary, discovery_mechanism, k_kept, and footprint")
+    p.add_argument("path", type=Path)
+    p.add_argument("--verify", action="store_true")
+    p.add_argument("--allow-legacy", action="store_true")
+    p.add_argument("--full", action="store_true")
+    p.set_defaults(func=_cmd_inspect)
+
+    p = sub.add_parser("list", help="List discovered LoomCore, .loomkey, and .loomcart packages in LOOM_HOME")
+    p.add_argument("--models-dir", type=Path, default=None)
+    p.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_list)
+
+    p = sub.add_parser("generate", help="Standalone streaming generation with mounted .loomcart/ cartridges")
+    p.add_argument("--prompt", required=True)
+    p.add_argument("--mount", nargs="*", type=Path, default=[])
+    p.add_argument("--models-dir", type=Path, default=None)
+    p.add_argument("--core", type=Path, default=None)
+    p.add_argument("--key", type=Path, default=None)
+    p.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
+    p.add_argument("--native", action="store_true", help="Run native LoomCore L00..L39 without a 1B host")
+    p.add_argument("--bf16-host", action="store_true")
+    p.add_argument("--control", action="store_true")
+    p.add_argument("--max-tokens", type=int, default=32)
+    p.add_argument("--stop-newline", action="store_true")
+    p.add_argument("--verify-sha", action="store_true")
+    p.add_argument("--stats", action="store_true")
+    p.set_defaults(func=_cmd_generate)
+
+    p = sub.add_parser("console", help="Interactive Cartridge Deck (or --demo showstopper)")
+    p.add_argument("--models-dir", type=Path, default=None)
+    p.add_argument("--core", type=Path, default=None)
+    p.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
+    p.add_argument("--bf16-host", action="store_true")
+    p.add_argument("--demo", action="store_true")
+    p.add_argument("--fast", action="store_true")
+    p.add_argument("--pace", type=float, default=1.4)
+    p.add_argument("--no-color", action="store_true")
+    p.add_argument("--verify-sha", action="store_true")
+    p.set_defaults(func=_cmd_console)
 
     return ap
 

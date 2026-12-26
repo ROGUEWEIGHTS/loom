@@ -1,5 +1,5 @@
-# Depends on: __future__, dataclasses, functools, math, typing, mlx.core, mlx.nn, loom.qwen4_gdn, loom.sparse_moe.
-# Provides: 100% self-contained pure-MLX Qwen4-Exp 4-Bus LoomCore backbone (zero omlx/mlx_vlm/mlx_lm imports) loading loomcore.safetensors strict=True with QSA indexer and SparseCartridgeMoeBlock.
+# Depends on: __future__, dataclasses, functools, math, typing, mlx.core, mlx.nn, loom.runtime.{qwen4_gdn,sparse_moe}.
+# Provides: 100% self-contained pure-MLX Qwen4 4-Bus LoomCore backbone (strict=True loader, QSA indexer, SparseCartridgeMoeBlock).
 """Self-contained pure-MLX Qwen4 4-Bus Structural OS backbone for standalone LoomCore."""
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from typing import Any, Mapping, Optional
 import mlx.core as mx
 import mlx.nn as nn
 
-from loom.qwen4_gdn import Qwen4ArraysCache, Qwen4GatedDeltaNet
-from loom.sparse_moe import SparseCartridgeMoeBlock
+from loom.runtime.qwen4_gdn import Qwen4ArraysCache, Qwen4GatedDeltaNet
+from loom.runtime.sparse_moe import SparseCartridgeMoeBlock
 
 
 @dataclass
@@ -56,8 +56,7 @@ class Qwen4Config:
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "Qwen4Config":
         valid = {f.name for f in cls.__dataclass_fields__.values()}
-        kw = {k: v for k, v in d.items() if k in valid}
-        cfg = cls(**kw)
+        cfg = cls(**{k: v for k, v in d.items() if k in valid})
         if cfg.head_dim is None:
             cfg.head_dim = cfg.hidden_size // cfg.num_attention_heads
         if cfg.layer_types is None:
@@ -112,11 +111,9 @@ class PartialRoPE(nn.Module):
 
     def __call__(self, x: mx.array, offset: int = 0) -> mx.array:
         L = x.shape[2]
-        pos = mx.arange(offset, offset + L, dtype=mx.float32)
-        freqs = pos[:, None] * self._inv_freq[None, :]
+        freqs = mx.arange(offset, offset + L, dtype=mx.float32)[:, None] * self._inv_freq[None, :]
         emb = mx.concatenate([freqs, freqs], axis=-1)
-        cos = mx.cos(emb)[None, None, :, :]
-        sin = mx.sin(emb)[None, None, :, :]
+        cos, sin = mx.cos(emb)[None, None, :, :], mx.sin(emb)[None, None, :, :]
         x_rot = x[..., : self.dims].astype(mx.float32)
         half = self.dims // 2
         rot = mx.concatenate([-x_rot[..., half:], x_rot[..., :half]], axis=-1)
@@ -134,7 +131,6 @@ class Qwen4QSAKVCache:
         self.values: mx.array | None = None
         self.offset: int = 0
         self.index_keys: mx.array | None = None
-        self.index_block_keys: mx.array | None = None
 
     def update_and_fetch(self, keys: mx.array, values: mx.array) -> tuple[mx.array, mx.array]:
         prev = self.offset
@@ -146,8 +142,7 @@ class Qwen4QSAKVCache:
             v_buf = mx.zeros((B, H, n_steps * self.step, Dv), dtype=values.dtype)
             if self.keys is not None:
                 if prev % self.step != 0:
-                    self.keys = self.keys[..., :prev, :]
-                    self.values = self.values[..., :prev, :]
+                    self.keys, self.values = self.keys[..., :prev, :], self.values[..., :prev, :]
                 self.keys = mx.concatenate([self.keys, k_buf], axis=2)
                 self.values = mx.concatenate([self.values, v_buf], axis=2)
             else:
@@ -166,7 +161,6 @@ class Qwen4QSAKVCache:
         self.offset -= n
         if self.index_keys is not None:
             self.index_keys = self.index_keys[:, : self.offset]
-        self.index_block_keys = None
         return n
 
     def is_trimmable(self) -> bool:
@@ -174,7 +168,7 @@ class Qwen4QSAKVCache:
 
 
 class Qwen4QSAIndexer(nn.Module):
-    """Qwen Sparse Attention compressed-block selector (matches Qwen4ExpQSAIndexer weights strictly)."""
+    """Qwen Sparse Attention compressed-block selector."""
 
     def __init__(self, cfg: Qwen4Config, rotary_emb: PartialRoPE):
         super().__init__()
@@ -189,12 +183,7 @@ class Qwen4QSAIndexer(nn.Module):
         self.q_layernorm = Qwen4RMSNorm(self.head_dim, eps=cfg.rms_norm_eps)
         self.k_layernorm = Qwen4RMSNorm(self.head_dim, eps=cfg.rms_norm_eps)
 
-    def build_sparse_mask(
-        self,
-        hidden_states: mx.array,
-        cache: Optional[Qwen4QSAKVCache],
-        offset: int,
-    ) -> Optional[mx.array]:
+    def build_sparse_mask(self, hidden_states: mx.array, cache: Optional[Qwen4QSAKVCache], offset: int) -> Optional[mx.array]:
         B, L, _ = hidden_states.shape
         qk = self.index_qk_proj(hidden_states).reshape(B, L, self.n_heads + self.kv_heads, self.head_dim)
         query = self.q_layernorm(qk[:, :, : self.n_heads]).transpose(0, 2, 1, 3)
@@ -209,8 +198,7 @@ class Qwen4QSAIndexer(nn.Module):
         query = self.rotary_emb(query, offset=offset)
         pooled = all_keys[:, : max_blocks * self.compress_ratio].reshape(B, max_blocks, self.compress_ratio, self.head_dim)
         pooled = mx.expand_dims(self.k_layernorm(mx.mean(pooled.astype(mx.float32), axis=2).astype(all_keys.dtype)), axis=1)
-        b_pos = mx.arange(max_blocks, dtype=mx.float32) * self.compress_ratio
-        freqs = b_pos[:, None] * self.rotary_emb._inv_freq[None, :]
+        freqs = (mx.arange(max_blocks, dtype=mx.float32) * self.compress_ratio)[:, None] * self.rotary_emb._inv_freq[None, :]
         emb = mx.concatenate([freqs, freqs], axis=-1)
         cos, sin = mx.cos(emb)[None, None, :, :], mx.sin(emb)[None, None, :, :]
         p_rot = pooled[..., : self.rotary_emb.dims].astype(mx.float32)
@@ -218,9 +206,7 @@ class Qwen4QSAIndexer(nn.Module):
         rot = mx.concatenate([-p_rot[..., half:], p_rot[..., :half]], axis=-1)
         pooled = mx.concatenate([(p_rot * cos + rot * sin).astype(pooled.dtype), pooled[..., self.rotary_emb.dims :]], axis=-1)
 
-        scores = query.astype(mx.float32) @ pooled.astype(mx.float32).transpose(0, 1, 3, 2)
-        scores = mx.sum(mx.maximum(scores, 0.0), axis=1) / math.sqrt(self.head_dim)
-
+        scores = mx.sum(mx.maximum(query.astype(mx.float32) @ pooled.astype(mx.float32).transpose(0, 1, 3, 2), 0.0), axis=1) / math.sqrt(self.head_dim)
         q_ends = offset + mx.arange(L, dtype=mx.int32) + 1
         complete_counts = q_ends // self.compress_ratio
         block_ids = mx.arange(max_blocks, dtype=mx.int32)
@@ -236,8 +222,7 @@ class Qwen4QSAIndexer(nn.Module):
         t_idx = mx.arange(key_len, dtype=mx.int32)[None, None, :]
         tail = (t_idx >= (complete_counts * self.compress_ratio)[None, :, None]) & (t_idx < q_ends[None, :, None])
         causal = t_idx < q_ends[None, :, None]
-        use_sparse = (complete_counts > self.block_topk)[None, :, None]
-        return mx.where(use_sparse, selected | tail, causal)[:, None]
+        return mx.where((complete_counts > self.block_topk)[None, :, None], selected | tail, causal)[:, None]
 
 
 class Qwen4Attention(nn.Module):
@@ -266,8 +251,7 @@ class Qwen4Attention(nn.Module):
         qsa_mask = self.indexer.build_sparse_mask(x, cache, offset=pos_off)
         eff_mask = qsa_mask if qsa_mask is not None else mask
 
-        q_and_g = self.q_proj(x).reshape(B, L, self.num_attention_heads, -1)
-        queries, gate = mx.split(q_and_g, 2, axis=-1)
+        queries, gate = mx.split(self.q_proj(x).reshape(B, L, self.num_attention_heads, -1), 2, axis=-1)
         gate = gate.reshape(B, L, -1)
         queries = self.rotary_emb(self.q_norm(queries).transpose(0, 2, 1, 3), offset=pos_off)
         keys = self.rotary_emb(
@@ -279,8 +263,7 @@ class Qwen4Attention(nn.Module):
             keys, values = cache.update_and_fetch(keys, values)
 
         out = mx.fast.scaled_dot_product_attention(queries, keys, values, scale=self.scale, mask=eff_mask)
-        out = out.transpose(0, 2, 1, 3).reshape(B, L, -1)
-        return self.o_proj(out * mx.sigmoid(gate))
+        return self.o_proj(out.transpose(0, 2, 1, 3).reshape(B, L, -1) * mx.sigmoid(gate))
 
 
 class Qwen4GatedResidual(nn.Module):
@@ -301,12 +284,10 @@ class Qwen4GatedResidual(nn.Module):
         normed = self.hc_norm(hyper_input)
         mix = nn.silu(self.input_mix_weight_down(normed) / self.hc_count)
         up = mx.sigmoid(self.input_mix_weight_up(mix)).reshape(*hyper_input.shape[:-1], self.hc_count, self.hidden_size)
-        streams = normed.reshape(*hyper_input.shape[:-1], self.hc_count, self.hidden_size)
-        mixed = mx.mean(up * streams, axis=-2)
+        mixed = mx.mean(up * normed.reshape(*hyper_input.shape[:-1], self.hc_count, self.hidden_size), axis=-2)
         if "block_inject_weight" not in self:
             return mixed
-        inj = 2.0 * mx.sigmoid(self.block_inject_weight(normed) / self.hc_count)
-        return mixed, hyper_input, inj
+        return mixed, hyper_input, 2.0 * mx.sigmoid(self.block_inject_weight(normed) / self.hc_count)
 
 
 class Qwen4SharedMLP(nn.Module):
@@ -349,8 +330,7 @@ class Qwen4DecoderLayer(nn.Module):
         hidden_states = h_in + (branch[..., None, :] * inj[..., None]).reshape(*h_in.shape)
 
         mixed, h_in, inj = self.mlp_hyper_connection(hidden_states)
-        branch = self.mlp(mixed)
-        return h_in + (branch[..., None, :] * inj[..., None]).reshape(*h_in.shape)
+        return h_in + (self.mlp(mixed)[..., None, :] * inj[..., None]).reshape(*h_in.shape)
 
 
 class Qwen4Model(nn.Module):
@@ -365,13 +345,12 @@ class Qwen4Model(nn.Module):
         h = mx.tile(self.embed_tokens(inputs), (1, 1, self.args.hc_count))
         fa_mask = "causal" if h.shape[1] > 1 else None
         for idx, layer in enumerate(self.layers):
-            l_cache = None if cache is None else cache[idx]
-            h = layer(h, mask=(None if layer.is_linear else fa_mask), cache=l_cache)
+            h = layer(h, mask=(None if layer.is_linear else fa_mask), cache=(None if cache is None else cache[idx]))
         return self.hyper_connection_mixer(h)
 
 
 class Qwen4LanguageModel(nn.Module):
-    """Drop-in standalone LoomCore model loading loomcore.safetensors strict=True (zero omlx/mlx_vlm)."""
+    """Drop-in standalone LoomCore model loading loomcore.safetensors strict=True in pure MLX."""
 
     def __init__(self, cfg: Qwen4Config, *, expert_quant: Mapping[str, Any]):
         super().__init__()

@@ -1,5 +1,5 @@
-# Depends on: __future__, dataclasses, os, re, sys, unicodedata, typing, loom.catalog.
-# Provides: Pure-Python CJK-aligned 24-bit ANSI terminal UI renderer for Loom Cartridge Console (hardware rack LEDs, 16 GB MacBook RAM gauge bar, telemetry strip, streaming comparison cards, and 45s demo receipt).
+# Depends on: __future__, dataclasses, os, re, sys, unicodedata, typing, loom.runtime.catalog.
+# Provides: Pure-Python CJK-aligned 24-bit ANSI terminal UI renderer for Loom Cartridge Console (hardware rack LEDs, RAM gauge bar, active discovery_mechanism display, comparison cards, and demo receipt).
 """CJK-safe, zero-dependency 24-bit ANSI hardware deck renderer for Loom Console."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import sys
 from typing import Any, Sequence
 import unicodedata
 
-from loom.catalog import CartridgeSlot, ShowcasePrompt
+from loom.runtime.catalog import CartridgeSlot, ShowcasePrompt
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 TOTAL_DONOR_EXPERTS = 9216
@@ -35,8 +35,7 @@ def truncate_width(s: str, max_w: int) -> str:
     if display_width(s) <= max_w:
         return s
     out: list[str] = []
-    w = 0
-    limit = max(1, max_w - 1)
+    w, limit = 0, max(1, max_w - 1)
     for ch in s:
         cw = char_width(ch)
         if w + cw > limit:
@@ -102,8 +101,7 @@ def box_top(title: str, width: int, th: Theme, *, accent: str = "cyan") -> str:
     if not title:
         return th.border("╭" + "─" * inner + "╮")
     t_str = f" {title} "
-    rem = max(0, inner - display_width(t_str) - 1)
-    return th.border("╭─") + color_fn(t_str) + th.border("─" * rem + "╮")
+    return th.border("╭─") + color_fn(t_str) + th.border("─" * max(0, inner - display_width(t_str) - 1) + "╮")
 
 
 def box_line(content: str, width: int, th: Theme) -> str:
@@ -118,8 +116,7 @@ def box_sep(width: int, th: Theme, label: str = "") -> str:
     if not label:
         return th.border("├" + "─" * inner + "┤")
     l_str = f" {label} "
-    rem = max(0, inner - display_width(l_str) - 1)
-    return th.border("├─") + th.dim(l_str) + th.border("─" * rem + "┤")
+    return th.border("├─") + th.dim(l_str) + th.border("─" * max(0, inner - display_width(l_str) - 1) + "┤")
 
 
 def box_bottom(width: int, th: Theme) -> str:
@@ -128,11 +125,9 @@ def box_bottom(width: int, th: Theme) -> str:
 
 def render_ram_gauge(used_gb: float, budget_gb: float = 16.0, bar_w: int = 12, th: Theme | None = None) -> str:
     th = th or Theme(False)
-    frac = min(1.0, max(0.0, used_gb / max(0.1, budget_gb)))
-    filled = int(round(frac * bar_w))
-    empty = bar_w - filled
+    filled = int(round(min(1.0, max(0.0, used_gb / max(0.1, budget_gb))) * bar_w))
     bar_color = th.mint if used_gb <= 8.0 else (th.gold if used_gb <= 11.0 else th.red)
-    return bar_color("█" * filled) + th.dim("░" * empty) + " " + th.white(f"{used_gb:.2f}") + th.dim(f"/{budget_gb:.0f} GB")
+    return bar_color("█" * filled) + th.dim("░" * (bar_w - filled)) + " " + th.white(f"{used_gb:.2f}") + th.dim(f"/{budget_gb:.0f} GB")
 
 
 def _format_slot_pill(slot: CartridgeSlot, active: bool, ctrl_mode: bool, th: Theme, col_w: int) -> str:
@@ -168,6 +163,8 @@ def render_deck(
     aset = set(active_keys)
     n_on = len(aset)
     pct_donor = (100.0 * union_k / TOTAL_DONOR_EXPERTS) if union_k > 0 else 0.0
+    mechs = sorted({s.discovery_mechanism for s in slots if s.key in aset and s.available})
+    mech_str = "random_ctrl" if ctrl_mode else (",".join(mechs) if mechs else "none")
 
     if n_on == 0:
         badge, accent = th.dim(" UNPLUGGED "), "cyan"
@@ -178,13 +175,12 @@ def render_deck(
     else:
         badge, accent = th.pill_on(" ● SNAPPED IN "), "mint"
 
-    lines = [box_top("LOOM CARTRIDGE CONSOLE  ·  RogueWeights v1.1", width, th, accent=accent)]
+    lines = [box_top("LOOM CARTRIDGE CONSOLE  ·  RogueWeights", width, th, accent=accent)]
     inner = width - 4
     badge_w = display_width(badge)
     core_short = truncate_width(core_label, max(12, inner - badge_w - len(host_label) - 18))
     left = f"{th.dim('HOST')} {th.white(host_label)} {th.dim('│')} {th.dim('CORE')} {th.cyan(core_short)}"
-    gap = max(1, inner - display_width(left) - badge_w)
-    lines.append(box_line(left + (" " * gap) + badge, width, th))
+    lines.append(box_line(left + (" " * max(1, inner - display_width(left) - badge_w)) + badge, width, th))
 
     bar_w = 12 if width >= 92 else 8
     gauge = render_ram_gauge(active_gb, 16.0, bar_w, th)
@@ -193,12 +189,11 @@ def render_deck(
     exp_s = f"{union_k}/{TOTAL_DONOR_EXPERTS} ({pct_donor:.0f}%)" if width >= 92 else f"{union_k} ({pct_donor:.0f}%)"
     telem = (
         f"{th.dim('RAM')} {gauge} {th.dim(f'(pk {peak_gb:.1f}G)')} {th.dim('│')} "
-        f"{th.dim('EXP')} {th.white(exp_s)} {th.dim('│')} "
-        f"{th.dim('SWAP')} {th.cyan(f'{mount_ms:.0f}ms')} {th.dim('│')} {spd}"
+        f"{th.dim('EXP')} {th.white(exp_s)} {th.dim('│')} {th.dim('SWAP')} {th.cyan(f'{mount_ms:.0f}ms')} {th.dim('│')} {spd}"
     )
     lines.append(box_line(telem, width, th))
 
-    lines.append(box_sep(width, th, f"CARTRIDGE BAY  (Zero-Masked Q4 · {mounted_mb:.0f} MB active · TTFT {ttft})"))
+    lines.append(box_sep(width, th, f"CARTRIDGE BAY  (Q4 · {mounted_mb:.0f} MB · mech: {mech_str} · TTFT {ttft})"))
     col_w = inner // 5
     for row_start in (0, 5):
         cells = [_format_slot_pill(s, s.key in aset, ctrl_mode, th, col_w) for s in slots[row_start : row_start + 5]]
@@ -230,7 +225,7 @@ def render_prompt_card(title: str, prompt: str, th: Theme, *, note: str = "", wi
 def render_result_card(header: str, text: str, footer_stats: str, th: Theme, *, accent: str = "mint", width: int = 92) -> str:
     width = max(76, width)
     lines = [box_top(header, width, th, accent=accent)]
-    body = text.strip() if text.strip() else "(empty)"
+    body = text.strip() or "(empty)"
     color_fn = getattr(th, accent, th.white)
     for ln in wrap_plain_lines(body, width - 4):
         lines.append(box_line(color_fn(ln), width, th))
@@ -248,7 +243,7 @@ def render_demo_receipt(rows: Sequence[dict[str, Any]], peak_gb: float, th: Them
     rem = max(20, inner - w_tag - w_spd - w_ram - 7)
     w_base = rem * 42 // 100
     w_loom = rem - w_base
-    lines = [box_top("LOOM v1.1 LIVE DEMO RECEIPT  ·  Zero 35B Loaded · Zero Distillation", width, th, accent="mint")]
+    lines = [box_top("LOOM LIVE DEMO RECEIPT  ·  Zero 35B Loaded · Zero Distillation", width, th, accent="mint")]
     for r in rows:
         tag = truncate_width(r["act"], w_tag)
         base = truncate_width(r["base"].replace("\n", " / "), w_base)

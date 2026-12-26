@@ -1,9 +1,9 @@
-# Depends on: __future__, importlib.metadata.
-# Provides: Public package metadata and lazy top-level exports for rogueweights-loom.
-"""Loom — Zero-distillation, plug-and-play Knowledge & Skill Cartridges for small LLMs."""
+# Depends on: __future__.
+# Provides: Top-level package metadata for rogueweights-loom.
+"""RogueWeights Loom — Zero-data 3D MoE cartography, LoomCore OS, and .loomcart/ cartridges."""
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["__version__"]

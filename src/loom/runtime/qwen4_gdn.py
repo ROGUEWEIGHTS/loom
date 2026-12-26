@@ -1,5 +1,5 @@
 # Depends on: __future__, typing, mlx.core, mlx.nn.
-# Provides: Self-contained pure-MLX Qwen4GatedDeltaNet, Qwen4RMSNormGated, Qwen4ArraysCache, and fused Metal gated-delta recurrence (zero omlx/mlx_vlm dependencies).
+# Provides: Self-contained pure-MLX Qwen4GatedDeltaNet, Qwen4RMSNormGated, Qwen4ArraysCache, and fused Metal gated-delta recurrence (zero third-party runtime patches).
 """Self-contained pure-MLX GatedDeltaNet module for standalone LoomCore."""
 
 from __future__ import annotations
@@ -132,15 +132,10 @@ def _normalize_qk(q: mx.array, k: mx.array) -> tuple[mx.array, mx.array]:
 
 
 def _gated_delta_ops(
-    q: mx.array,
-    k: mx.array,
-    v: mx.array,
-    g: mx.array,
-    beta: mx.array,
-    state: mx.array,
+    q: mx.array, k: mx.array, v: mx.array, g: mx.array, beta: mx.array, state: mx.array
 ) -> tuple[mx.array, mx.array]:
     """Reference pure-MLX gated delta recurrence (fallback when Metal is unavailable or Dk % 32 != 0)."""
-    B, T, Hk, _ = q.shape
+    _, T, Hk, _ = q.shape
     Hv = v.shape[-2]
     if (rep := Hv // Hk) > 1:
         q = mx.repeat(q, rep, axis=-2)
@@ -151,8 +146,7 @@ def _gated_delta_ops(
         kv_mem = (state * k[:, t, :, None, :]).sum(axis=-1)
         delta = (v[:, t] - kv_mem) * beta[:, t, :, None]
         state = state + k[:, t, :, None, :] * delta[..., None]
-        y = (state * q[:, t, :, None, :]).sum(axis=-1)
-        ys.append(y.astype(q.dtype))
+        ys.append((state * q[:, t, :, None, :]).sum(axis=-1).astype(q.dtype))
     return mx.stack(ys, axis=1), state
 
 
@@ -178,14 +172,7 @@ def gated_delta_recurrence(
 
     y, new_state = kernel(
         inputs=[q, k, v, g, beta, state, T],
-        template=[
-            ("InT", q.dtype),
-            ("StT", state.dtype),
-            ("Dk", Dk),
-            ("Dv", Dv),
-            ("Hk", Hk),
-            ("Hv", Hv),
-        ],
+        template=[("InT", q.dtype), ("StT", state.dtype), ("Dk", Dk), ("Dv", Dv), ("Hk", Hk), ("Hv", Hv)],
         grid=(32, Dv, B * Hv),
         threadgroup=(32, 4, 1),
         output_shapes=[(B, T, Hv, Dv), state.shape],
@@ -210,7 +197,7 @@ class Qwen4RMSNormGated(nn.Module):
 
 
 class Qwen4GatedDeltaNet(nn.Module):
-    """Exact Qwen4-Exp GatedDeltaNet linear-attention block (zero omlx/mlx_vlm imports)."""
+    """Exact Qwen4 GatedDeltaNet linear-attention block in pure MLX."""
 
     def __init__(self, cfg: Any):
         super().__init__()
@@ -225,12 +212,8 @@ class Qwen4GatedDeltaNet(nn.Module):
         self.conv_dim = self.key_dim * 2 + self.value_dim
 
         self.conv1d = nn.Conv1d(
-            in_channels=self.conv_dim,
-            out_channels=self.conv_dim,
-            bias=False,
-            kernel_size=self.conv_kernel_size,
-            groups=self.conv_dim,
-            padding=0,
+            in_channels=self.conv_dim, out_channels=self.conv_dim,
+            bias=False, kernel_size=self.conv_kernel_size, groups=self.conv_dim, padding=0,
         )
         self.in_proj_qkv = nn.Linear(self.hidden_size, self.conv_dim, bias=False)
         self.in_proj_z = nn.Linear(self.hidden_size, self.value_dim, bias=False)
@@ -239,9 +222,7 @@ class Qwen4GatedDeltaNet(nn.Module):
         self.dt_bias = mx.ones(self.num_v_heads)
         self.A_log = mx.zeros(self.num_v_heads)
         self.norm = Qwen4RMSNormGated(
-            self.head_v_dim,
-            eps=cfg.rms_norm_eps,
-            activation=cfg.output_gate_type or cfg.hidden_act,
+            self.head_v_dim, eps=cfg.rms_norm_eps, activation=cfg.output_gate_type or cfg.hidden_act,
         )
         self.out_proj = nn.Linear(self.value_dim, self.hidden_size, bias=False)
 
@@ -273,12 +254,9 @@ class Qwen4GatedDeltaNet(nn.Module):
         ]
         q, k = _normalize_qk(q, k)
 
-        rec_state = None
-        if cache is not None and cache[1] is not None and cache[1].shape[0] == B:
-            rec_state = cache[1]
+        rec_state = cache[1] if (cache is not None and cache[1] is not None and cache[1].shape[0] == B) else None
         out, new_state = gated_delta_recurrence(q, k, v, a, b, self.A_log, self.dt_bias, state=rec_state)
         if cache is not None:
             cache[1] = new_state
 
-        out = self.norm(out, z)
-        return self.out_proj(out.reshape(B, S, -1))
+        return self.out_proj(self.norm(out, z).reshape(B, S, -1))

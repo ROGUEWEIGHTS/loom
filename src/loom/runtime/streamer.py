@@ -1,6 +1,6 @@
-# Depends on: __future__, time, pathlib, typing, numpy, mlx.core, mlx_lm.models.cache, loom.align, loom.runtime, loom.schema.
-# Provides: CrossFamilyStreamer — true O(1) incremental KV-cached Host + LoomCore cross-tokenizer streaming decoder with automatic BPE boundary rewind and clean multi-byte UTF-8 Kanji/Hangul output.
-"""True incremental KV-cached cross-family streaming decode for Loom."""
+# Depends on: __future__, time, pathlib, typing, numpy, mlx.core, mlx_lm.models.cache, loom.pack.{bridge,schema}, loom.runtime.engine.
+# Provides: CrossFamilyStreamer (O(1) incremental KV-cached Host + LoomCore streaming decoder with automatic BPE boundary rewind and clean multi-byte UTF-8 output) and stream_host_alone_cached.
+"""Incremental KV-cached cross-family streaming decode for Loom."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ from typing import Any, Iterator, Sequence
 import mlx.core as mx
 import numpy as np
 
-from loom.align import align_prompt_tokens_by_char, token_char_end_map
-from loom.runtime import LoomCoreRuntime
-from loom.schema import load_loomkey
+from loom.pack.bridge import align_prompt_tokens_by_char, token_char_end_map
+from loom.pack.schema import load_loomkey
+from loom.runtime.engine import LoomCoreRuntime
 
 
 class _TapEarlyStop(Exception):
@@ -21,16 +21,16 @@ class _TapEarlyStop(Exception):
 
 
 class _TapHook:
-    def __init__(self, orig_layer, layer_idx: int, sink: dict[int, mx.array], stop_after: bool):
+    def __init__(self, orig_layer: Any, layer_idx: int, sink: dict[int, mx.array], stop_after: bool):
         self._orig, self._idx, self._sink, self._stop_after = orig_layer, layer_idx, sink, stop_after
 
-    def __call__(self, x, *args, **kwargs):
+    def __call__(self, x: mx.array, *args: Any, **kwargs: Any):
         self._sink[self._idx] = x[0]
         if self._stop_after:
             raise _TapEarlyStop()
         return self._orig(x, *args, **kwargs)
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name: str) -> Any:
         return getattr(self._orig, name)
 
 
@@ -60,17 +60,18 @@ class CrossFamilyStreamer:
         self.taps = tuple(int(x) for x in km["host"]["tap_layers"])
         self.max_tap = max(self.taps)
 
+        d_m = int(self.rt.model.args.hidden_size)
         w_np = karr["W_key"]
         scale = float(karr["W_scale"].reshape(-1)[0]) if "W_scale" in karr else 1.0
         if use_compact_key:
             w_mx = mx.array(w_np, dtype=mx.float32) * scale if scale != 1.0 else mx.array(w_np, dtype=mx.float32)
-            self.W_mx = w_mx[:, : 3 * 2048].astype(mx.bfloat16)
+            self.W_mx = w_mx[:, : 3 * d_m].astype(mx.bfloat16)
         else:
             w_f32 = w_np.astype(np.float32) * scale if scale != 1.0 else w_np.astype(np.float32)
-            self.W_mx = mx.array(w_f32[:, : 3 * 2048], dtype=mx.float32)
+            self.W_mx = mx.array(w_f32[:, : 3 * d_m], dtype=mx.float32)
         mx.eval(self.W_mx)
 
-    def _step_host_taps(self, token_ids: Sequence[int], host_cache: list[Any]) -> mx.array:
+    def _step_host_taps(self, token_ids: Sequence[int], host_cache: list[Any] | None) -> mx.array:
         layers = self.host_m.model.layers
         sink: dict[int, mx.array] = {}
         saved = {li: layers[li] for li in self.taps}
@@ -132,7 +133,7 @@ class CrossFamilyStreamer:
                 break
             d_all_ids.append(tok)
             clean_decoded = self.rt.tokenizer.decode(d_all_ids).rstrip("\ufffd")
-            piece = clean_decoded[len(prev_decoded):] if len(clean_decoded) >= len(prev_decoded) else ""
+            piece = clean_decoded[len(prev_decoded) :] if len(clean_decoded) >= len(prev_decoded) else ""
             if piece:
                 prev_decoded = clean_decoded
 
@@ -165,7 +166,10 @@ class CrossFamilyStreamer:
 
             s3_step = self.rt.capture_l00_s3_mx([tok], cache=loom_cache)
             s012_step = self._project_s012(last_host_tap)[None, :, :]
-            logits = self.rt.forward_from_cut(self.cut_layer, mx.concatenate([s012_step, s3_step.astype(mx.bfloat16)], axis=-1), cache=loom_cache, offset=d_offset)
+            logits = self.rt.forward_from_cut(
+                self.cut_layer, mx.concatenate([s012_step, s3_step.astype(mx.bfloat16)], axis=-1),
+                cache=loom_cache, offset=d_offset,
+            )
             d_offset += 1
             tok = int(mx.argmax(logits[0, -1, :]).item())
 
@@ -208,14 +212,13 @@ def stream_host_alone_cached(
     all_ids = list(ids)
     prev_dec = host_tokenizer.decode(all_ids)
     eos = host_tokenizer.eos_token_id
-    acc = ""
-    n_gen = 0
+    acc, n_gen = "", 0
     for step in range(max_tokens):
         if eos is not None and tok == eos:
             break
         all_ids.append(tok)
         clean_dec = host_tokenizer.decode(all_ids).rstrip("\ufffd")
-        piece = clean_dec[len(prev_dec):] if len(clean_dec) >= len(prev_dec) else ""
+        piece = clean_dec[len(prev_dec) :] if len(clean_dec) >= len(prev_dec) else ""
         if piece:
             prev_dec = clean_dec
         hit_stop = next((s for s in stop_strings if s and s in piece and acc), None) if piece else None

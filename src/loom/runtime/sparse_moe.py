@@ -1,6 +1,6 @@
-# Depends on: __future__, json, pathlib, typing, numpy, mlx.core, mlx.nn, loom.delta.
-# Provides: SparseCartridgeMoeBlock (drop-in zero_masked sparse MoE slot using mx.gather_qmm with 0 bytes when unmounted) and zero-copy safetensors associative multi-cartridge union merger (with exact delta_of / base_expert_map resolution).
-"""True sparse zero_masked MoE Cartridge Slot and associative union weight merger for Loom."""
+# Depends on: __future__, json, pathlib, typing, numpy, mlx.core, mlx.nn, loom.pack.delta.
+# Provides: Pure-MLX SparseCartridgeMoeBlock (0 bytes unmounted, bit-exact zero_masked mx.gather_qmm) and associative multi-cartridge union merger with exact delta_of / base_expert_map resolution.
+"""Sparse zero_masked MoE Cartridge Slot and associative union weight merger for Loom."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
-from loom.delta import resolve_delta_dependencies
+from loom.pack.delta import resolve_delta_dependencies
 
 
 def _to_mx_quant(arr: np.ndarray, attr: str) -> mx.array:
@@ -22,7 +22,7 @@ def _to_mx_quant(arr: np.ndarray, attr: str) -> mx.array:
 
 
 class SparseCartridgeMoeBlock(nn.Module):
-    """Drop-in MoE block storing ONLY mounted cartridge experts (0 bytes empty) with exact zero_masked gating."""
+    """Drop-in MoE block storing ONLY mounted cartridge experts (0 bytes empty) with zero_masked gating."""
 
     def __init__(
         self,
@@ -60,18 +60,13 @@ class SparseCartridgeMoeBlock(nn.Module):
     def mounted_bytes(self) -> int:
         if self._projs is None:
             return 0
-        tot = 0
-        for w, sc, bi in self._projs.values():
-            tot += int(w.nbytes) + int(sc.nbytes) + (int(bi.nbytes) if bi is not None else 0)
-        return tot
+        return sum(int(w.nbytes) + int(sc.nbytes) + (int(bi.nbytes) if bi is not None else 0) for w, sc, bi in self._projs.values())
 
     def set_const_shared_scale(self, scalar: float | None) -> None:
         self._const_shared_scale = None if scalar is None else mx.array(float(scalar), dtype=mx.bfloat16)
 
     def _shared_expert_scale(self, x: mx.array) -> mx.array:
-        if self._const_shared_scale is not None:
-            return self._const_shared_scale
-        return mx.sigmoid(self.shared_expert_gate(x))
+        return self._const_shared_scale if self._const_shared_scale is not None else mx.sigmoid(self.shared_expert_gate(x))
 
     def unmount_experts(self) -> None:
         self._mounted_ids = ()
@@ -104,13 +99,8 @@ class SparseCartridgeMoeBlock(nn.Module):
     def _qmm(self, x: mx.array, proj_name: str, local_inds: mx.array) -> mx.array:
         w, sc, bi = self._projs[proj_name]
         return mx.gather_qmm(
-            x, w, sc, bi,
-            rhs_indices=local_inds,
-            transpose=True,
-            group_size=self.group_size,
-            bits=self.bits,
-            mode=self.mode,
-            sorted_indices=False,
+            x, w, sc, bi, rhs_indices=local_inds, transpose=True,
+            group_size=self.group_size, bits=self.bits, mode=self.mode, sorted_indices=False,
         )
 
     def __call__(self, x: mx.array) -> mx.array:
@@ -151,7 +141,7 @@ def load_and_merge_cartridges(
     *,
     use_control_map: bool = False,
 ) -> tuple[dict[int, list[int]], dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]], dict[str, Any]]:
-    """Load one or more .loomcart/ packages (.safetensors or .npz) and merge associatively by expert union."""
+    """Load one or more .loomcart/ packages (.safetensors or .npz) and merge by exact expert union."""
     resolved_plan, resolved_bases = (
         ([(Path(c), None) for c in cart_dirs], [])
         if use_control_map
@@ -160,6 +150,7 @@ def load_and_merge_cartridges(
     by_layer_experts: dict[int, dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]]] = {}
     sum_k = 0
     cart_names: list[str] = []
+    mechanisms: list[str] = []
     q_spec: dict[str, Any] | None = None
 
     for cd, allowed_by_layer in resolved_plan:
@@ -177,6 +168,7 @@ def load_and_merge_cartridges(
 
         emap: dict[str, list[int]] = m["control_map"] if use_control_map else m["expert_map"]
         cart_names.append(cd.name)
+        mechanisms.append("random_ctrl" if use_control_map else str(m.get("discovery_mechanism", "unlabeled")))
         sf_dict, npz_obj = _open_cartridge_tensors(cd)
         try:
             for l_str, eids in emap.items():
@@ -185,11 +177,7 @@ def load_and_merge_cartridges(
                 if allowed_ids is not None and not allowed_ids:
                     continue
                 ldict = by_layer_experts.setdefault(li, {})
-                selected = [
-                    (pos, int(eid))
-                    for pos, eid in enumerate(eids)
-                    if allowed_ids is None or int(eid) in allowed_ids
-                ]
+                selected = [(pos, int(eid)) for pos, eid in enumerate(eids) if allowed_ids is None or int(eid) in allowed_ids]
                 sum_k += len(selected)
                 new_positions = [(pos, eid_i) for pos, eid_i in selected if eid_i not in ldict]
                 if not new_positions:
@@ -203,11 +191,12 @@ def load_and_merge_cartridges(
                         sc_all = _to_mx_quant(npz_obj[sck], "scales")
                         bi_all = _to_mx_quant(npz_obj[bk], "biases") if bk in npz_obj.files else None
                     for pos, eid_i in new_positions:
-                        rec = ldict.setdefault(eid_i, {})
-                        rec[proj] = (w_all[pos], sc_all[pos], bi_all[pos] if bi_all is not None else None)
+                        ldict.setdefault(eid_i, {})[proj] = (w_all[pos], sc_all[pos], bi_all[pos] if bi_all is not None else None)
         finally:
             if npz_obj is not None:
                 npz_obj.close()
+            del sf_dict
+            mx.clear_cache()
 
     merged_ids: dict[int, list[int]] = {}
     merged_projs: dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]] = {}
@@ -220,13 +209,13 @@ def load_and_merge_cartridges(
         for proj in ("gate_proj", "up_proj", "down_proj"):
             ws = mx.stack([ldict[e][proj][0] for e in sorted_eids], axis=0)
             scs = mx.stack([ldict[e][proj][1] for e in sorted_eids], axis=0)
-            has_b = ldict[sorted_eids[0]][proj][2] is not None
-            bis = mx.stack([ldict[e][proj][2] for e in sorted_eids], axis=0) if has_b else None
+            bis = mx.stack([ldict[e][proj][2] for e in sorted_eids], axis=0) if ldict[sorted_eids[0]][proj][2] is not None else None
             pdict[proj] = (ws, scs, bis)
         merged_projs[li] = pdict
 
     meta = {
         "cartridges": cart_names,
+        "mechanisms": mechanisms,
         "resolved_base_glues": [b.name for b in resolved_bases],
         "n_cartridges": len(cart_names),
         "sum_k": sum_k,
