@@ -6,8 +6,9 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
 [![Runtime](https://img.shields.io/badge/MLX-Self--Contained%20Pure%20MLX-black.svg)](src/loom/qwen4_backbone.py)
 [![Showcase](https://img.shields.io/badge/Showcase-rogueweights.com-00d4aa.svg)](https://rogueweights.com)
-[![Hugging Face](https://img.shields.io/badge/Weights-huggingface.co%2Frogueweights-ffcc00.svg)](https://huggingface.co/rogueweights)
+[![Hugging Face](https://img.shields.io/badge/Weights-huggingface.co%2FRogueWeights-ffcc00.svg)](https://huggingface.co/RogueWeights)
 [![scry](https://img.shields.io/badge/Weight%20Scanner-rogueweights%2Fscry-8b5cf6.svg)](https://github.com/rogueweights/scry)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25643571.svg)](https://doi.org/10.5281/zenodo.25643571)
 
 Snap **`~906 MB` Q4 skill cartridges** (`94.4%` pruned from a 35B MoE — or **`~253 MB`** as lossless delta packs) onto a **1B open-weight model** like AllenAI `OLMo-2-1B` or Google `Gemma-3-1B` in **`~145 ms`** — with **zero fine-tuning, zero distillation, zero modification of host weights, zero 35B model in RAM, and zero external patches**.
 
@@ -162,8 +163,9 @@ python -m unittest discover -s tests -v
 
 ## Ecosystem, Citation & Attribution
 
+- **Foundational Paper:** [Reading Circuits from Static Weights](https://github.com/ROGUEWEIGHTS/reading-circuits-from-static-weights) ([DOI: 10.5281/zenodo.25643571](https://doi.org/10.5281/zenodo.25643571))
 - **Showcase & Browsable Cartridge Library:** [rogueweights.com](https://rogueweights.com)
-- **Hugging Face Weights:** [huggingface.co/rogueweights](https://huggingface.co/rogueweights)
+- **Hugging Face Weights:** [huggingface.co/RogueWeights](https://huggingface.co/RogueWeights)
 - **Weight-Geometry Scanner:** [github.com/rogueweights/scry](https://github.com/rogueweights/scry)
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · **Citation:** [CITATION.cff](CITATION.cff)
 - **Contact:** [ROGUEWEIGHTS@tutamail.com](mailto:ROGUEWEIGHTS@tutamail.com)
