@@ -26,7 +26,7 @@ from loom.runtime.pager import (
     router_probs_to_flat_mass,
     select_prompt_compiled_experts,
 )
-from loom.runtime.serve import create_server
+from loom.runtime.serve import _repeating_tail_span, create_server
 from loom.runtime.server_protocol import (
     MockLoomBackend,
     build_completion_response,
@@ -211,6 +211,68 @@ class TestServeAndCli(unittest.TestCase):
                             final_loom = ch["loom"]
             self.assertTrue(saw_done)
             self.assertIn("rust_systems", final_loom.get("active_cartridges", []))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+
+    def test_repeating_tail_loop_breaker_and_early_close_stats(self) -> None:
+        self.assertEqual(_repeating_tail_span("short text"), 0)
+        phrase = "\nAnswer: turtle\nIn Finnish, what is it?"
+        self.assertEqual(_repeating_tail_span(" prefix" + phrase + phrase), len(phrase))
+
+        class _LoopBackend:
+            model_id = "loop-mock"
+
+            def status(self) -> dict[str, object]:
+                return {"model_id": self.model_id, "active_cartridges": ["finnish_vocab"], "library_size": 1}
+
+            def stream_chat(self, req: object) -> tuple[object, dict[str, object]]:
+                meta: dict[str, object] = {
+                    "active_cartridges": [], "page_events": [], "prompt_tokens": 5,
+                    "completion_tokens": 0, "decode_tok_s": 0.0, "ttft_ms": 1.0,
+                }
+
+                def _gen():
+                    n = 0
+                    try:
+                        for tok in [" kilpikonna", "\nIn Finnish, turtle is?", "\nAnswer: kilpikonna"] * 10:
+                            n += 1
+                            yield tok
+                    finally:
+                        meta["active_cartridges"] = ["finnish_vocab"]
+                        meta["completion_tokens"] = n
+                        meta["decode_tok_s"] = 50.0
+
+                return _gen(), meta
+
+        try:
+            srv = create_server(_LoopBackend(), host="127.0.0.1", port=0)
+        except PermissionError:
+            self.skipTest("Loopback bind restricted inside sandbox")
+            return
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            try:
+                r = urllib.request.Request(
+                    f"{base}/v1/chat/completions",
+                    data=json.dumps({"model": "loop-mock", "stream": False, "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                resp = json.loads(urllib.request.urlopen(r).read())
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, PermissionError):
+                    self.skipTest("Loopback connect restricted inside sandbox")
+                raise
+            content = resp["choices"][0]["message"]["content"]
+            self.assertEqual(content.count("In Finnish, turtle is?"), 1)
+            self.assertEqual(resp["loom"]["active_cartridges"], ["finnish_vocab"])
+            self.assertGreater(resp["loom"]["completion_tokens"], 0)
+            self.assertEqual(resp["loom"]["decode_tok_s"], 50.0)
         finally:
             srv.shutdown()
             srv.server_close()

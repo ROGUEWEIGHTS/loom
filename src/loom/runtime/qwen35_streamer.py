@@ -69,40 +69,41 @@ class Native397BStreamer:
         prev_dec = self.rt.tokenizer.decode(all_ids)
         eos = getattr(self.rt.tokenizer, "eos_token_id", None)
         acc, n_gen = "", 0
-        for step in range(max_tokens):
-            if eos is not None and tok == eos:
-                break
-            all_ids.append(tok)
-            piece, prev_dec = _decode_utf8_delta(self.rt.tokenizer, all_ids, prev_dec)
-            hit_stop = next((s for s in stop_strings if s and s in piece and acc), None) if piece else None
-            if hit_stop is not None:
-                head = piece.split(hit_stop)[0]
-                if head:
-                    acc += head
-                    n_gen += 1
-                    yield tok, head
-                break
-            n_gen += 1
-            if piece:
-                acc += piece
-                yield tok, piece
-                if any(s and s in acc for s in stop_strings):
+        try:
+            for step in range(max_tokens):
+                if eos is not None and tok == eos:
                     break
-            if step + 1 >= max_tokens:
-                break
-            logits = self.rt.forward_native([tok], cache=cache)
-            tok = _argmax_id(logits[0, -1, :])
-
-        t_end = time.perf_counter()
-        if stats_out is not None:
-            dt = max(1e-6, t_end - t_first)
-            stats_out.update({
-                "text": acc,
-                "n_tokens": n_gen,
-                "ttft_ms": round((t_first - t0) * 1000.0, 1),
-                "decode_tok_s": round(max(0, n_gen - 1) / dt, 1) if n_gen > 1 else 0.0,
-                "total_ms": round((t_end - t0) * 1000.0, 1),
-            })
+                all_ids.append(tok)
+                piece, prev_dec = _decode_utf8_delta(self.rt.tokenizer, all_ids, prev_dec)
+                hit_stop = next((s for s in stop_strings if s and s in piece and acc), None) if piece else None
+                if hit_stop is not None:
+                    head = piece.split(hit_stop)[0]
+                    if head:
+                        acc += head
+                        n_gen += 1
+                        yield tok, head
+                    break
+                n_gen += 1
+                if piece:
+                    acc += piece
+                    yield tok, piece
+                    if any(s and s in acc for s in stop_strings):
+                        break
+                if step + 1 >= max_tokens:
+                    break
+                logits = self.rt.forward_native([tok], cache=cache)
+                tok = _argmax_id(logits[0, -1, :])
+        finally:
+            t_end = time.perf_counter()
+            if stats_out is not None:
+                dt = max(1e-6, t_end - t_first)
+                stats_out.update({
+                    "text": acc,
+                    "n_tokens": n_gen,
+                    "ttft_ms": round((t_first - t0) * 1000.0, 1),
+                    "decode_tok_s": round(max(0, n_gen - 1) / dt, 1) if n_gen > 1 else 0.0,
+                    "total_ms": round((t_end - t0) * 1000.0, 1),
+                })
 
     def generate(self, prompt: str, *, max_tokens: int = 128, stop_strings: Sequence[str] = ()) -> dict[str, Any]:
         stats: dict[str, Any] = {}
@@ -254,54 +255,54 @@ class CrossFamily397BStreamer:
         prev_dec = self.rt.tokenizer.decode(d_all_ids)
         eos = getattr(self.rt.tokenizer, "eos_token_id", None)
         acc, n_gen, n_rewinds = "", 0, 0
-
-        for step in range(max_tokens):
-            if eos is not None and tok == eos:
-                break
-            d_all_ids.append(tok)
-            piece, prev_dec = _decode_utf8_delta(self.rt.tokenizer, d_all_ids, prev_dec)
-            hit_stop = next((s for s in stop_strings if s and s in piece and acc), None) if piece else None
-            if hit_stop is not None:
-                head = piece.split(hit_stop)[0]
-                if head:
-                    acc += head
-                    n_gen += 1
-                    yield tok, head
-                break
-            n_gen += 1
-            if piece:
-                acc += piece
-                yield tok, piece
-                if any(s and s in acc for s in stop_strings):
+        try:
+            for step in range(max_tokens):
+                if eos is not None and tok == eos:
                     break
-            if step + 1 >= max_tokens:
-                break
+                d_all_ids.append(tok)
+                piece, prev_dec = _decode_utf8_delta(self.rt.tokenizer, d_all_ids, prev_dec)
+                hit_stop = next((s for s in stop_strings if s and s in piece and acc), None) if piece else None
+                if hit_stop is not None:
+                    head = piece.split(hit_stop)[0]
+                    if head:
+                        acc += head
+                        n_gen += 1
+                        yield tok, head
+                    break
+                n_gen += 1
+                if piece:
+                    acc += piece
+                    yield tok, piece
+                    if any(s and s in acc for s in stop_strings):
+                        break
+                if step + 1 >= max_tokens:
+                    break
 
-            new_h_ids = list(self.host_tok.encode(prompt + acc, add_special_tokens=True))
-            n_rewind, delta_ids = compute_host_token_delta(prev_h_ids, new_h_ids)
-            if n_rewind > 0:
-                self._trim_host_cache(host_cache, n_rewind)
-                n_rewinds += 1
-            if delta_ids:
-                last_tap = self._step_host_taps(delta_ids, host_cache)[-1:, :]
-            prev_h_ids = new_h_ids
+                new_h_ids = list(self.host_tok.encode(prompt + acc, add_special_tokens=True))
+                n_rewind, delta_ids = compute_host_token_delta(prev_h_ids, new_h_ids)
+                if n_rewind > 0:
+                    self._trim_host_cache(host_cache, n_rewind)
+                    n_rewinds += 1
+                if delta_ids:
+                    last_tap = self._step_host_taps(delta_ids, host_cache)[-1:, :]
+                prev_h_ids = new_h_ids
 
-            h_step = self._compose_h_in(self.project(last_tap), [tok])
-            logits = self.rt.forward_from_cut(self.cut_layer, h_step, cache=loom_cache)
-            tok = _argmax_id(logits[0, -1, :])
-
-        t_end = time.perf_counter()
-        if stats_out is not None:
-            dt = max(1e-6, t_end - t_first)
-            stats_out.update({
-                "text": acc,
-                "n_tokens": n_gen,
-                "ttft_ms": round((t_first - t0) * 1000.0, 1),
-                "decode_tok_s": round(max(0, n_gen - 1) / dt, 1) if n_gen > 1 else 0.0,
-                "total_ms": round((t_end - t0) * 1000.0, 1),
-                "n_rewinds": n_rewinds,
-                "key_meta": self.key_meta,
-            })
+                h_step = self._compose_h_in(self.project(last_tap), [tok])
+                logits = self.rt.forward_from_cut(self.cut_layer, h_step, cache=loom_cache)
+                tok = _argmax_id(logits[0, -1, :])
+        finally:
+            t_end = time.perf_counter()
+            if stats_out is not None:
+                dt = max(1e-6, t_end - t_first)
+                stats_out.update({
+                    "text": acc,
+                    "n_tokens": n_gen,
+                    "ttft_ms": round((t_first - t0) * 1000.0, 1),
+                    "decode_tok_s": round(max(0, n_gen - 1) / dt, 1) if n_gen > 1 else 0.0,
+                    "total_ms": round((t_end - t0) * 1000.0, 1),
+                    "n_rewinds": n_rewinds,
+                    "key_meta": self.key_meta,
+                })
 
     def generate(self, prompt: str, *, max_tokens: int = 128, stop_strings: Sequence[str] = ()) -> dict[str, Any]:
         stats: dict[str, Any] = {}

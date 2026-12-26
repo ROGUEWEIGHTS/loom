@@ -34,6 +34,24 @@ __all__ = [
 ]
 
 
+def _repeating_tail_span(text: str, *, min_span: int = 24) -> int:
+    """Return repeated trailing span length (>= min_span) on greedy base-model echo loops, else 0."""
+    n = len(text)
+    if n < 2 * min_span:
+        return 0
+    max_span = min(n // 2, 120)
+    for span in range(min_span, max_span + 1):
+        if text[-span:] == text[-2 * span : -span]:
+            return span
+    return 0
+
+
+def _close_iter(it: Any) -> None:
+    close_fn = getattr(it, "close", None)
+    if callable(close_fn):
+        close_fn()
+
+
 class _ReuseHTTPServer(HTTPServer):
     allow_reuse_address = True
 
@@ -109,11 +127,18 @@ def create_server(backend: Any, *, host: str = "127.0.0.1", port: int = 8790) ->
             req_id = new_completion_id()
             tok_iter, meta = backend.stream_chat(req)
             if not req.stream:
-                text = "".join(tok_iter)
+                acc = ""
+                for piece in tok_iter:
+                    acc += piece
+                    span = _repeating_tail_span(acc)
+                    if span:
+                        acc = acc[:-span]
+                        _close_iter(tok_iter)
+                        break
                 resp = build_completion_response(
                     req_id,
                     req.model,
-                    text,
+                    acc,
                     prompt_tokens=meta["prompt_tokens"],
                     completion_tokens=meta["completion_tokens"],
                     loom_meta=meta,
@@ -129,7 +154,12 @@ def create_server(backend: Any, *, host: str = "127.0.0.1", port: int = 8790) ->
             self.end_headers()
             self.wfile.write(format_sse_chunk(req_id, req.model, "", role="assistant"))
             self.wfile.flush()
+            acc = ""
             for piece in tok_iter:
+                acc += piece
+                if _repeating_tail_span(acc):
+                    _close_iter(tok_iter)
+                    break
                 self.wfile.write(format_sse_chunk(req_id, req.model, piece))
                 self.wfile.flush()
             self.wfile.write(format_sse_chunk(req_id, req.model, None, finish_reason="stop", loom_meta=meta))

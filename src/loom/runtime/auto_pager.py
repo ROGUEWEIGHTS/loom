@@ -223,6 +223,9 @@ class AutoPagingStreamer:
         st = self.streamer
         rt = st.rt
         t0 = time.perf_counter()
+        t_first = t0
+        acc = ""
+        n_gen = 0
         self.ctrl.enable_telemetry(True)
         n_swaps = 0
         total_mount_ms = 0.0
@@ -325,17 +328,16 @@ class AutoPagingStreamer:
                 tok = int(mx.argmax(logits[0, -1, :]).item())
         finally:
             self.ctrl.enable_telemetry(False)
-
-        t_end = time.perf_counter()
-        if stats_out is not None:
-            decode_dt = max(1e-6, t_end - t_first)
-            stats_out.update({
-                "text": acc,
-                "n_tokens": n_gen,
-                "ttft_ms": round((t_first - t0) * 1000.0, 1),
-                "decode_tok_s": round(max(0, n_gen - 1) / decode_dt, 1) if n_gen > 1 else 0.0,
-                "total_ms": round((t_end - t0) * 1000.0, 1),
-                "n_swaps": n_swaps,
-                "total_mount_ms": round(total_mount_ms, 2),
-                "final_active_domains": list(self.ctrl.pager.active_domains),
-            })
+            t_end = time.perf_counter()
+            if stats_out is not None:
+                decode_dt = max(1e-6, t_end - t_first)
+                stats_out.update({
+                    "text": acc,
+                    "n_tokens": n_gen,
+                    "ttft_ms": round((t_first - t0) * 1000.0, 1),
+                    "decode_tok_s": round(max(0, n_gen - 1) / decode_dt, 1) if n_gen > 1 else 0.0,
+                    "total_ms": round((t_end - t0) * 1000.0, 1),
+                    "n_swaps": n_swaps,
+                    "total_mount_ms": round(total_mount_ms, 2),
+                    "final_active_domains": list(self.ctrl.pager.active_domains),
+                })

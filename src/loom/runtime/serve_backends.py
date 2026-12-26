@@ -166,30 +166,36 @@ class LiveLoomBackend:
                 stops = req.stop or ("\nUser:", "\n\n\n")
                 if self.native:
                     n = 0
-                    for _tok, piece in self.rt.stream_generate_native(prompt, max_tokens=req.max_tokens, stop_strings=stops):
-                        n += 1
-                        yield piece
-                    meta["completion_tokens"] = n
-                    meta["active_cartridges"] = self._active_domains()
+                    try:
+                        for _tok, piece in self.rt.stream_generate_native(prompt, max_tokens=req.max_tokens, stop_strings=stops):
+                            n += 1
+                            yield piece
+                    finally:
+                        meta["completion_tokens"] = n
+                        meta["active_cartridges"] = self._active_domains()
                 elif use_auto:
                     def _on_page(ev: Any) -> None:
                         ser = serialize_page_event(ev)
                         meta["page_events"].append(ser)
                         print(f"  [PAGE step={ser['step']}] +{ser['mounted']} -{ser['evicted']} ({ser['mount_ms']} ms)", flush=True)
 
-                    for _tok, piece in self.auto_streamer.stream_turn(prompt, max_tokens=req.max_tokens, stop_strings=stops, on_page=_on_page, stats_out=stats):
-                        yield piece
-                    meta["active_cartridges"] = stats.get("final_active_domains", self._active_domains())
-                    meta["completion_tokens"] = int(stats.get("n_tokens", 0))
-                    meta["decode_tok_s"] = float(stats.get("decode_tok_s", 0.0))
-                    meta["ttft_ms"] = float(stats.get("ttft_ms", 0.0))
+                    try:
+                        for _tok, piece in self.auto_streamer.stream_turn(prompt, max_tokens=req.max_tokens, stop_strings=stops, on_page=_on_page, stats_out=stats):
+                            yield piece
+                    finally:
+                        meta["active_cartridges"] = stats.get("final_active_domains", self._active_domains())
+                        meta["completion_tokens"] = int(stats.get("n_tokens", 0))
+                        meta["decode_tok_s"] = float(stats.get("decode_tok_s", 0.0))
+                        meta["ttft_ms"] = float(stats.get("ttft_ms", 0.0))
                 else:
-                    for _tok, piece in self.streamer.stream(prompt, max_tokens=req.max_tokens, stop_strings=stops, stats_out=stats):
-                        yield piece
-                    meta["active_cartridges"] = list(req.mount_domains) if req.mount_domains is not None else self._active_domains()
-                    meta["completion_tokens"] = int(stats.get("n_tokens", 0))
-                    meta["decode_tok_s"] = float(stats.get("decode_tok_s", 0.0))
-                    meta["ttft_ms"] = float(stats.get("ttft_ms", 0.0))
+                    try:
+                        for _tok, piece in self.streamer.stream(prompt, max_tokens=req.max_tokens, stop_strings=stops, stats_out=stats):
+                            yield piece
+                    finally:
+                        meta["active_cartridges"] = list(req.mount_domains) if req.mount_domains is not None else self._active_domains()
+                        meta["completion_tokens"] = int(stats.get("n_tokens", 0))
+                        meta["decode_tok_s"] = float(stats.get("decode_tok_s", 0.0))
+                        meta["ttft_ms"] = float(stats.get("ttft_ms", 0.0))
 
         return _gen(), meta
 
@@ -270,16 +276,12 @@ class LiveQwen35Backend:
 
     def status(self) -> dict[str, Any]:
         return {
-            "mode": "live_mlx",
-            "arch": self.spec.arch,
-            "model_id": self.model_id,
+            "mode": "live_mlx", "arch": self.spec.arch, "model_id": self.model_id,
             "host": "native" if self.native else self.host_spec.key,
-            "auto_page": self.auto_page,
-            "nvme_dynamic_paging": bool(self.nvme_pager),
+            "auto_page": self.auto_page, "nvme_dynamic_paging": bool(self.nvme_pager),
             "max_active": self.pager.max_active,
             "pinned_base_glue": self.index.base_glue.domain_id if self.index.base_glue else None,
-            "active_cartridges": self._active_domains(),
-            "library_size": len(self.index.entries),
+            "active_cartridges": self._active_domains(), "library_size": len(self.index.entries),
             "memory_gb": round(self._mx.get_active_memory() / 1e9, 3),
             "peak_memory_gb": round(self._mx.get_peak_memory() / 1e9, 3),
             "recent_events": [serialize_page_event(e) for e in self.ctrl.events[-8:]],
@@ -341,12 +343,14 @@ class LiveQwen35Backend:
 
                 stats: dict[str, Any] = {}
                 stops = req.stop or ("\nUser:", "\n\n\n")
-                for _tok, piece in self.streamer.stream(prompt, max_tokens=req.max_tokens, stop_strings=stops, stats_out=stats):
-                    yield piece
-                meta["active_cartridges"] = ["nvme_prompt_compiled"] if self.nvme_pager else self._active_domains()
-                meta["completion_tokens"] = int(stats.get("n_tokens", 0))
-                meta["decode_tok_s"] = float(stats.get("decode_tok_s", 0.0))
-                meta["ttft_ms"] = float(stats.get("ttft_ms", 0.0))
+                try:
+                    for _tok, piece in self.streamer.stream(prompt, max_tokens=req.max_tokens, stop_strings=stops, stats_out=stats):
+                        yield piece
+                finally:
+                    meta["active_cartridges"] = ["nvme_prompt_compiled"] if self.nvme_pager else self._active_domains()
+                    meta["completion_tokens"] = int(stats.get("n_tokens", 0))
+                    meta["decode_tok_s"] = float(stats.get("decode_tok_s", 0.0))
+                    meta["ttft_ms"] = float(stats.get("ttft_ms", 0.0))
 
         return _gen(), meta
 

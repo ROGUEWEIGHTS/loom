@@ -128,61 +128,62 @@ class CrossFamilyStreamer:
         n_gen = 0
         n_rewinds = 0
 
-        for step in range(max_tokens):
-            if eos is not None and tok == eos:
-                break
-            d_all_ids.append(tok)
-            clean_decoded = self.rt.tokenizer.decode(d_all_ids).rstrip("\ufffd")
-            piece = clean_decoded[len(prev_decoded) :] if len(clean_decoded) >= len(prev_decoded) else ""
-            if piece:
-                prev_decoded = clean_decoded
-
-            hit_stop = next((s for s in stop_strings if s and s in piece and acc), None) if piece else None
-            if hit_stop is not None:
-                head = piece.split(hit_stop)[0]
-                if head:
-                    acc += head
-                    n_gen += 1
-                    yield tok, head
-                break
-
-            n_gen += 1
-            if piece:
-                acc += piece
-                yield tok, piece
-                if any(s and s in acc for s in stop_strings):
+        try:
+            for step in range(max_tokens):
+                if eos is not None and tok == eos:
                     break
-            if step + 1 >= max_tokens:
-                break
+                d_all_ids.append(tok)
+                clean_decoded = self.rt.tokenizer.decode(d_all_ids).rstrip("\ufffd")
+                piece = clean_decoded[len(prev_decoded) :] if len(clean_decoded) >= len(prev_decoded) else ""
+                if piece:
+                    prev_decoded = clean_decoded
 
-            new_h_ids = list(self.host_tok.encode(prompt + acc, add_special_tokens=True))
-            n_rewind, delta_ids = compute_host_token_delta(prev_h_ids, new_h_ids)
-            if n_rewind > 0:
-                trim_prompt_cache(host_cache[: self.max_tap], n_rewind)
-                n_rewinds += 1
-            if delta_ids:
-                last_host_tap = self._step_host_taps(delta_ids, host_cache)[-1:, :]
-            prev_h_ids = new_h_ids
+                hit_stop = next((s for s in stop_strings if s and s in piece and acc), None) if piece else None
+                if hit_stop is not None:
+                    head = piece.split(hit_stop)[0]
+                    if head:
+                        acc += head
+                        n_gen += 1
+                        yield tok, head
+                    break
 
-            s3_step = self.rt.capture_l00_s3_mx([tok], cache=loom_cache)
-            s012_step = self._project_s012(last_host_tap)[None, :, :]
-            logits = self.rt.forward_from_cut(
-                self.cut_layer, mx.concatenate([s012_step, s3_step.astype(mx.bfloat16)], axis=-1),
-                cache=loom_cache, offset=d_offset,
-            )
-            d_offset += 1
-            tok = int(mx.argmax(logits[0, -1, :]).item())
+                n_gen += 1
+                if piece:
+                    acc += piece
+                    yield tok, piece
+                    if any(s and s in acc for s in stop_strings):
+                        break
+                if step + 1 >= max_tokens:
+                    break
 
-        t_end = time.perf_counter()
-        if stats_out is not None:
-            decode_dt = max(1e-6, t_end - t_first)
-            stats_out.update({
-                "text": acc, "n_tokens": n_gen,
-                "ttft_ms": round((t_first - t0) * 1000.0, 1),
-                "decode_tok_s": round(max(0, n_gen - 1) / decode_dt, 1) if n_gen > 1 else 0.0,
-                "total_ms": round((t_end - t0) * 1000.0, 1),
-                "n_rewinds": n_rewinds,
-            })
+                new_h_ids = list(self.host_tok.encode(prompt + acc, add_special_tokens=True))
+                n_rewind, delta_ids = compute_host_token_delta(prev_h_ids, new_h_ids)
+                if n_rewind > 0:
+                    trim_prompt_cache(host_cache[: self.max_tap], n_rewind)
+                    n_rewinds += 1
+                if delta_ids:
+                    last_host_tap = self._step_host_taps(delta_ids, host_cache)[-1:, :]
+                prev_h_ids = new_h_ids
+
+                s3_step = self.rt.capture_l00_s3_mx([tok], cache=loom_cache)
+                s012_step = self._project_s012(last_host_tap)[None, :, :]
+                logits = self.rt.forward_from_cut(
+                    self.cut_layer, mx.concatenate([s012_step, s3_step.astype(mx.bfloat16)], axis=-1),
+                    cache=loom_cache, offset=d_offset,
+                )
+                d_offset += 1
+                tok = int(mx.argmax(logits[0, -1, :]).item())
+        finally:
+            t_end = time.perf_counter()
+            if stats_out is not None:
+                decode_dt = max(1e-6, t_end - t_first)
+                stats_out.update({
+                    "text": acc, "n_tokens": n_gen,
+                    "ttft_ms": round((t_first - t0) * 1000.0, 1),
+                    "decode_tok_s": round(max(0, n_gen - 1) / decode_dt, 1) if n_gen > 1 else 0.0,
+                    "total_ms": round((t_end - t0) * 1000.0, 1),
+                    "n_rewinds": n_rewinds,
+                })
 
     def generate(self, prompt: str, *, max_tokens: int = 48, stop_strings: Sequence[str] = ("\n",)) -> dict[str, Any]:
         stats: dict[str, Any] = {}
