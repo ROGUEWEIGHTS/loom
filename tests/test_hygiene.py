@@ -73,6 +73,8 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "pack/schema.py",
             "pack/bridge.py",
             "pack/delta.py",
+            "pack/fast_pack.py",
+            "runtime/arch.py",
             "runtime/catalog.py",
             "runtime/console_ui.py",
             "runtime/pager_index.py",

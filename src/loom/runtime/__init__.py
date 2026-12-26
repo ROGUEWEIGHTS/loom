@@ -1,9 +1,10 @@
-# Depends on: __future__, loom.runtime.{auto_pager,catalog,nvme_store,pager,qwen35_engine,qwen35_streamer,server_protocol}.
-# Provides: Pure-CPU runtime catalog, Automatic Cartridge Pager, zero-shard-load NVMe store, Qwen3.5-397B runtime/streamers, and OpenAI serve protocol exports (MLX runtime modules are imported lazily).
+# Depends on: __future__, loom.runtime.{arch,auto_pager,catalog,nvme_store,pager,qwen35_engine,qwen35_streamer,server_protocol}.
+# Provides: Pure-CPU runtime catalog, architecture detection, Automatic Cartridge Pager, zero-shard-load NVMe store, Qwen3.5-397B runtime/streamers, and OpenAI serve protocol exports (MLX runtime modules are imported lazily).
 """Pure-MLX standalone LoomCore runtime, Auto-Pager, NVMe expert store, HTTP server, and deck."""
 
 from __future__ import annotations
 
+from loom.runtime.arch import CoreArchSpec, detect_core_arch
 from loom.runtime.auto_pager import AutoPagingController, PageEvent, topk_to_flat_mass
 from loom.runtime.catalog import (
     CHIMERA_KEYS,
@@ -45,6 +46,7 @@ __all__ = [
     "CartridgePager",
     "CartridgeSlot",
     "ChatRequest",
+    "CoreArchSpec",
     "CrossFamily397BStreamer",
     "HOST_SPECS",
     "HostSpec",
@@ -62,6 +64,7 @@ __all__ = [
     "apply_scry_lookahead",
     "collect_cartridge_provenance",
     "default_loom_dir",
+    "detect_core_arch",
     "discover_loom_assets",
     "parse_chat_request",
     "recommend_prompt",

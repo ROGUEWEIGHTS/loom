@@ -259,8 +259,16 @@ def load_loomkey(
     with np.load(pkg_dir / "bridge.npz", allow_pickle=False) as z:
         for k in z.files:
             arrays[k] = z[k]
-    if not preserve_compact and "W_scale" in arrays and arrays["W_key"].dtype == np.float16:
-        arrays["W_key"] = arrays["W_key"].astype(np.float32) * float(arrays["W_scale"].reshape(-1)[0])
+    if not preserve_compact:
+        if "W_key" in arrays and "W_scale" in arrays and arrays["W_key"].dtype == np.float16:
+            arrays["W_key"] = arrays["W_key"].astype(np.float32) * float(arrays["W_scale"].reshape(-1)[0])
+        if "U_r" in arrays and "Vt_r" in arrays:
+            if "U_scale" in arrays and arrays["U_r"].dtype == np.float16:
+                arrays["U_r"] = arrays["U_r"].astype(np.float32) * float(arrays["U_scale"].reshape(-1)[0])
+            if "Vt_scale" in arrays and arrays["Vt_r"].dtype == np.float16:
+                arrays["Vt_r"] = arrays["Vt_r"].astype(np.float32) * float(arrays["Vt_scale"].reshape(-1)[0])
+            if "W_key" not in arrays:
+                arrays["W_key"] = (arrays["U_r"].astype(np.float32) @ arrays["Vt_r"].astype(np.float32)).astype(np.float32)
     rm = pkg_dir / "readout_map.npz"
     if rm.is_file():
         with np.load(rm, allow_pickle=False) as z:

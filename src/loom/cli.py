@@ -164,12 +164,17 @@ def _cmd_discover_manifold(args: argparse.Namespace) -> None:
 
 
 def _cmd_pack_cart(args: argparse.Namespace) -> None:
-    from loom.pack.streamer_io import pack_q4_cartridge_from_shards
-
     man_in = json.loads(args.manifest.read_text())
-    man = pack_q4_cartridge_from_shards(
-        args.donor_dir, man_in, args.out_dir, bits=args.bits, group_size=args.group_size, use_control_map=args.control,
-    )
+    if args.fast_pread:
+        from loom.pack.fast_pack import pack_cartridge_pread
+
+        man = pack_cartridge_pread(args.donor_dir, man_in, args.out_dir, use_control_map=args.control)
+    else:
+        from loom.pack.streamer_io import pack_q4_cartridge_from_shards
+
+        man = pack_q4_cartridge_from_shards(
+            args.donor_dir, man_in, args.out_dir, bits=args.bits, group_size=args.group_size, use_control_map=args.control,
+        )
     print(json.dumps(_pkg_summary(args.out_dir, man), indent=2))
 
 
@@ -194,67 +199,15 @@ def _cmd_fit_key(args: argparse.Namespace) -> None:
 
 
 def _cmd_generate(args: argparse.Namespace) -> None:
-    import mlx.core as mx
-    from mlx_lm import load as load_lm
-    from loom.pack.quantize import quantize_host_in_memory
-    from loom.runtime.console import resolve_local_hf_snapshot
-    from loom.runtime.engine import LoomCoreRuntime
-    from loom.runtime.streamer import CrossFamilyStreamer
+    from loom.runtime.cli_generate import run_generate_cli
 
-    assets = discover_loom_assets(args.models_dir, host_key=args.host, core_override=args.core)
-    core_dir = args.core or assets["core_dir"]
-    key_dir = args.key or assets["key_dir"]
-    if core_dir is None:
-        raise SystemExit(f"Missing LoomCore. Pass --core or --models-dir (checked {assets['loom_dir']}).")
-    if not args.native and key_dir is None:
-        raise SystemExit(f"Missing .loomkey for {args.host}. Pass --key or --models-dir.")
-
-    prompt = args.prompt.replace("\\n", "\n")
-    stops = ("\n",) if args.stop_newline else ()
-    if args.native:
-        rt = LoomCoreRuntime(core_dir, load_l00_forge=True, verify_sha=args.verify_sha)
-        if args.mount:
-            rt.mount(*args.mount, use_control_map=args.control)
-        for _, piece in rt.stream_generate_native(prompt, max_tokens=args.max_tokens, stop_strings=stops):
-            sys.stdout.write(piece)
-            sys.stdout.flush()
-        sys.stdout.write("\n")
-        return
-
-    hspec = assets["host"]
-    host_m, host_tok = load_lm(resolve_local_hf_snapshot(hspec.repo) or hspec.repo)
-    if hspec.default_q4 and not args.bf16_host:
-        quantize_host_in_memory(host_m, bits=4, group_size=64)
-    mx.eval(host_m.parameters())
-
-    rt = LoomCoreRuntime(core_dir, load_l00_forge=True, verify_sha=args.verify_sha)
-    if args.mount:
-        rt.mount(*args.mount, use_control_map=args.control)
-
-    streamer = CrossFamilyStreamer(rt, host_m, host_tok, key_dir, use_compact_key=True)
-    stats: dict[str, Any] = {}
-    for _, piece in streamer.stream(prompt, max_tokens=args.max_tokens, stop_strings=stops, stats_out=stats):
-        sys.stdout.write(piece)
-        sys.stdout.flush()
-    sys.stdout.write("\n")
-    if args.stats:
-        stats["active_mlx_gb"] = round(mx.get_active_memory() / (1024 ** 3), 2)
-        stats["peak_mlx_gb"] = round(mx.get_peak_memory() / (1024 ** 3), 2)
-        stats["mounted_meta"] = rt.mounted_meta
-        print(json.dumps(stats, indent=2), file=sys.stderr)
+    run_generate_cli(args)
 
 
 def _cmd_console(args: argparse.Namespace) -> None:
-    from loom.runtime.console import LoomConsole
+    from loom.runtime.cli_generate import run_console_cli
 
-    con = LoomConsole(
-        loom_dir=args.models_dir, host_key=args.host, core_override=args.core,
-        bf16_host=args.bf16_host, no_color=args.no_color, verify_sha=args.verify_sha,
-    )
-    if args.demo:
-        con.run_demo(pace_s=0.0 if args.fast else args.pace)
-    else:
-        con.run_interactive()
+    run_console_cli(args)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -308,13 +261,14 @@ def build_parser() -> argparse.ArgumentParser:
     pm.add_argument("--glue-quota", type=int, default=0)
     pm.set_defaults(func=_cmd_discover_manifold)
 
-    p = sub.add_parser("pack-cart", help="Direct shard-streaming Q4 safetensors .loomcart/ slicer")
+    p = sub.add_parser("pack-cart", help="Direct Q4 safetensors .loomcart/ slicer (or --fast-pread pure-CPU os.pread)")
     p.add_argument("--donor-dir", type=Path, required=True)
     p.add_argument("--manifest", type=Path, required=True)
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--bits", type=int, default=4)
     p.add_argument("--group-size", type=int, default=64)
     p.add_argument("--control", action="store_true")
+    p.add_argument("--fast-pread", action="store_true", help="Zero-shard-load pure-CPU os.pread copy (keeps source quant)")
     p.set_defaults(func=_cmd_pack_cart)
 
     p = sub.add_parser("delta-pack", help="Lossless Base-Glue + Delta library compression (pure CPU)")
@@ -352,14 +306,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_list)
 
-    p = sub.add_parser("generate", help="Standalone streaming generation with mounted .loomcart/ cartridges")
+    p = sub.add_parser("generate", help="Standalone streaming generation (Qwen4 & Qwen3.5-397B) with .loomcart/")
     p.add_argument("--prompt", required=True)
     p.add_argument("--mount", nargs="*", type=Path, default=[])
     p.add_argument("--models-dir", type=Path, default=None)
     p.add_argument("--core", type=Path, default=None)
     p.add_argument("--key", type=Path, default=None)
     p.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
-    p.add_argument("--native", action="store_true", help="Run native LoomCore L00..L39 without a 1B host")
+    p.add_argument("--svd-rank", type=int, default=None, help="Optional SVD rank for 397B Plato's Key (e.g. 600)")
+    p.add_argument("--native", action="store_true", help="Run native LoomCore without a 1B host")
     p.add_argument("--bf16-host", action="store_true")
     p.add_argument("--control", action="store_true")
     p.add_argument("--max-tokens", type=int, default=32)
@@ -380,8 +335,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verify-sha", action="store_true")
     p.set_defaults(func=_cmd_console)
 
+    from loom.pack.fast_pack import add_v03_pack_subcommands
     from loom.runtime.serve import add_serve_subcommands
 
+    add_v03_pack_subcommands(sub)
     add_serve_subcommands(sub)
     return ap
 

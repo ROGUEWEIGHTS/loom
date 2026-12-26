@@ -1,15 +1,16 @@
-# Depends on: __future__, pathlib, typing, numpy, loom.pack.schema.
+# Depends on: __future__, json, pathlib, typing, numpy, loom.pack.schema.
 # Provides: Pure-CPU FP64 tokenizer-agnostic character-end alignment, per-bus ridge Plato's Key solver with validation lambda selection, and sealed scaled-FP16 .loomkey builder.
 """Pure-CPU FP64 cross-tokenizer alignment and per-bus ridge Plato's Key builder."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from loom.pack.schema import save_loomkey
+from loom.pack.schema import SCHEMA_VERSION, load_loomkey, save_loomkey, sha256_file, validate_package
 
 
 def token_char_end_map(tok: Any, text: str, token_ids: Sequence[int]) -> dict[int, int]:
@@ -252,3 +253,52 @@ def project_plato_key_np(x: np.ndarray, W: np.ndarray | tuple[np.ndarray, np.nda
         u_r, vt_r = W
         return (x @ u_r) @ vt_r
     return x @ W
+
+
+def compress_loomkey_svd(
+    in_key_dir: Path,
+    out_key_dir: Path,
+    *,
+    rank: int = 600,
+    dtype: str = "float16",
+) -> dict[str, Any]:
+    """Compress a `.loomkey/` into a sealed low-rank SVD `.loomkey/` (`U_r`, `Vt_r`) with SHA-256."""
+    if dtype not in ("float16", "float32"):
+        raise ValueError(f"Unsupported dtype {dtype!r}; expected 'float16' or 'float32'")
+    in_key_dir, out_key_dir = Path(in_key_dir).expanduser(), Path(out_key_dir).expanduser()
+    m, arrs = load_loomkey(in_key_dir, preserve_compact=False, verify_sha=True)
+    w_mat = arrs["W_key"] if "W_key" in arrs else arrs["W_delta"]
+    u_r, vt_r, svd_meta = compress_key_svd(w_mat, rank=rank)
+
+    out_key_dir.mkdir(parents=True, exist_ok=True)
+    bridge_path = out_key_dir / "bridge.npz"
+    extra = {k: v for k, v in arrs.items() if k not in ("W_key", "W_scale", "U_r", "Vt_r", "U_scale", "Vt_scale", "W_readout")}
+    if dtype == "float16":
+        u_sc = np.float32(max(float(np.max(np.abs(u_r))), 1e-8) / 16384.0)
+        v_sc = np.float32(max(float(np.max(np.abs(vt_r))), 1e-8) / 16384.0)
+        np.savez(
+            bridge_path,
+            U_r=(u_r / float(u_sc)).astype(np.float16),
+            Vt_r=(vt_r / float(v_sc)).astype(np.float16),
+            U_scale=np.asarray([u_sc], dtype=np.float32),
+            Vt_scale=np.asarray([v_sc], dtype=np.float32),
+            **extra,
+        )
+    else:
+        np.savez(bridge_path, U_r=u_r.astype(np.float32), Vt_r=vt_r.astype(np.float32), **extra)
+
+    files = {"bridge.npz": {"sha256": sha256_file(bridge_path), "bytes": int(bridge_path.stat().st_size)}}
+    out_m = dict(m)
+    out_m["schema_version"] = SCHEMA_VERSION
+    out_m["svd_compression"] = svd_meta
+    out_m["tensor_shapes"] = {
+        **dict(m.get("tensor_shapes", {})),
+        "U_r": list(u_r.shape),
+        "Vt_r": list(vt_r.shape),
+        "dtype": dtype,
+        "format": "svd_low_rank",
+    }
+    out_m["files"] = files
+    (out_key_dir / "manifest.json").write_text(json.dumps(out_m, indent=2) + "\n", encoding="utf-8")
+    validate_package(out_key_dir)
+    return out_m
