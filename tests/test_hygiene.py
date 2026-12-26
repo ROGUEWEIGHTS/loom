@@ -74,6 +74,11 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "pack/delta.py",
             "runtime/catalog.py",
             "runtime/console_ui.py",
+            "runtime/pager_index.py",
+            "runtime/pager.py",
+            "runtime/nvme_store.py",
+            "runtime/server_protocol.py",
+            "runtime/chat_client.py",
         )
         gpu_mods = {"mlx", "mlx_lm", "torch"}
         for rel in pure_cpu_rel:

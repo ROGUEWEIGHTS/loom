@@ -48,6 +48,8 @@ class SparseCartridgeMoeBlock(nn.Module):
         self.group_size = int(group_size)
         self.mode = str(mode)
         self._const_shared_scale: mx.array | None = None
+        self._telemetry_enabled: bool = False
+        self._telemetry_buf: list[tuple[mx.array, mx.array]] = []
         self._mounted_ids: tuple[int, ...] = ()
         self._global_to_local: mx.array | None = None
         self._projs: dict[str, tuple[mx.array, mx.array, mx.array | None]] | None = None
@@ -64,6 +66,18 @@ class SparseCartridgeMoeBlock(nn.Module):
 
     def set_const_shared_scale(self, scalar: float | None) -> None:
         self._const_shared_scale = None if scalar is None else mx.array(float(scalar), dtype=mx.bfloat16)
+
+    def set_telemetry(self, enabled: bool) -> None:
+        """Enable or disable lazy top-k router telemetry capture (zero GPU/CPU sync inside forward)."""
+        self._telemetry_enabled = bool(enabled)
+        if not self._telemetry_enabled:
+            self._telemetry_buf.clear()
+
+    def drain_telemetry(self) -> list[tuple[mx.array, mx.array]]:
+        """Return and clear accumulated `(inds, scores)` lazy MLX arrays from recent forward steps."""
+        out = list(self._telemetry_buf)
+        self._telemetry_buf.clear()
+        return out
 
     def _shared_expert_scale(self, x: mx.array) -> mx.array:
         return self._const_shared_scale if self._const_shared_scale is not None else mx.sigmoid(self.shared_expert_gate(x))
@@ -105,7 +119,8 @@ class SparseCartridgeMoeBlock(nn.Module):
 
     def __call__(self, x: mx.array) -> mx.array:
         shared_y = self._shared_expert_scale(x) * self.shared_expert(x)
-        if self._projs is None or self._global_to_local is None:
+        has_experts = self._projs is not None and self._global_to_local is not None
+        if not has_experts and not self._telemetry_enabled:
             return shared_y
 
         gates = mx.softmax(self.gate(x), axis=-1, precise=True)
@@ -113,6 +128,10 @@ class SparseCartridgeMoeBlock(nn.Module):
         scores = mx.take_along_axis(gates, inds, axis=-1)
         if self.norm_topk_prob:
             scores = scores / scores.sum(axis=-1, keepdims=True)
+        if self._telemetry_enabled:
+            self._telemetry_buf.append((inds, scores))
+        if not has_experts:
+            return shared_y
 
         local = self._global_to_local[inds]
         present = local >= 0

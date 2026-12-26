@@ -156,6 +156,10 @@ loom inspect my_domain.loomcart
 loom generate --models-dir ~/.cache/loom --mount base_glue.loomcart my_domain.loomcart \
   --prompt "In Finnish, what is the exact word for 'hospital'?\nAnswer:" --stats
 loom console --models-dir ~/.cache/loom
+
+# 6. Start OpenAI-compatible HTTP/SSE server with Automatic Cartridge Paging & chat client
+loom serve --models-dir ~/.cache/loom --port 8790   # or --mock for zero-GPU dry-run
+loom chat --url http://127.0.0.1:8790
 ```
 
 Set `LOOM_HOME` (default `~/.cache/loom`) or pass `--models-dir` to point `loom` at any local asset root.

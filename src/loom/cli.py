@@ -1,5 +1,5 @@
-# Depends on: __future__, argparse, json, pathlib, sys, typing, numpy, loom.pack.{bridge,delta,schema}, loom.runtime.catalog, loom.scry_moe.{communities,discovery,graph}.
-# Provides: Unified `loom` CLI covering the full scry -> Loom lifecycle (extract-core, scan-atlas, discover, pack-cart, delta-pack, fit-key, inspect, verify, list, generate, console).
+# Depends on: __future__, argparse, json, pathlib, sys, typing, numpy, loom.pack.{bridge,delta,schema}, loom.runtime.{catalog,serve}, loom.scry_moe.{communities,discovery,graph}.
+# Provides: Unified `loom` CLI covering the full scry -> Loom lifecycle (extract-core, scan-atlas, discover, pack-cart, delta-pack, fit-key, inspect, verify, list, generate, console, serve, chat).
 """Unified CLI for RogueWeights Loom (`scry -> LoomCore -> .loomcart`)."""
 
 from __future__ import annotations
@@ -380,6 +380,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verify-sha", action="store_true")
     p.set_defaults(func=_cmd_console)
 
+    from loom.runtime.serve import add_serve_subcommands
+
+    add_serve_subcommands(sub)
     return ap
 
 
