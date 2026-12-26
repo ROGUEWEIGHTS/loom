@@ -46,7 +46,47 @@ def _build_index_or_empty(
     return CartridgeLibraryIndex([], layer_start=spec.layer_start, num_layers=spec.num_moe_layers, num_experts=spec.num_experts)
 
 
-class LiveLoomBackend:
+class _BaseLiveBackend:
+    """Shared Cartridge Bay status/mount/autopage controls for live MLX backends."""
+
+    index: CartridgeLibraryIndex
+    pager: CartridgePager
+    rt: Any
+    _lock: threading.Lock
+    auto_page: bool
+    active_manual: list[str]
+
+    def _active_domains(self) -> list[str]:
+        return list(self.pager.active_domains) if self.auto_page else list(self.active_manual)
+
+    def list_cartridges(self) -> list[dict[str, Any]]:
+        act = set(self._active_domains())
+        return [{"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i])} for i, e in enumerate(self.index.entries)]
+
+    def mount_domains(self, domains: Sequence[str]) -> dict[str, Any]:
+        with self._lock:
+            unknown = [d for d in domains if d not in self.index.domain_to_idx]
+            if unknown:
+                raise ValueError(f"Unknown cartridge domain(s): {unknown}")
+            self.auto_page = False
+            self.active_manual = list(dict.fromkeys(domains))
+            paths = [self.index.base_glue.path] if (self.index.base_glue and self.index.base_glue.path) else []
+            for d in self.active_manual:
+                p = self.index.entries[self.index.domain_to_idx[d]].path
+                if p is not None:
+                    paths.append(p)
+            info = self.rt.mount(*paths) if paths else self.rt.mount()
+            return {"active_cartridges": list(self.active_manual), "auto_page": False, "mount_ms": info.get("mount_ms", 0.0)}
+
+    def set_autopage(self, enabled: bool, max_active: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            self.auto_page = bool(enabled)
+            if max_active is not None:
+                self.pager.max_active = max(1, int(max_active))
+            return {"auto_page": self.auto_page, "max_active": self.pager.max_active, "active_cartridges": self._active_domains()}
+
+
+class LiveLoomBackend(_BaseLiveBackend):
     """Pure-MLX standalone Qwen4 4-Bus LoomCore + Host + AutoPagingStreamer backend."""
 
     def __init__(
@@ -105,9 +145,6 @@ class LiveLoomBackend:
         self.ctrl.ensure_base_mounted()
         print(f"[loom serve] Ready ({self.model_id} | arch=qwen4 | carts={len(self.index.entries)} | RAM={mx.get_active_memory()/1e9:.2f} GB)", flush=True)
 
-    def _active_domains(self) -> list[str]:
-        return list(self.pager.active_domains) if self.auto_page else list(self.active_manual)
-
     def status(self) -> dict[str, Any]:
         return {
             "mode": "live_mlx", "arch": self.spec.arch, "model_id": self.model_id,
@@ -119,32 +156,6 @@ class LiveLoomBackend:
             "peak_memory_gb": round(self._mx.get_peak_memory() / 1e9, 3),
             "recent_events": [serialize_page_event(e) for e in self.ctrl.events[-8:]],
         }
-
-    def list_cartridges(self) -> list[dict[str, Any]]:
-        act = set(self._active_domains())
-        return [{"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i])} for i, e in enumerate(self.index.entries)]
-
-    def mount_domains(self, domains: Sequence[str]) -> dict[str, Any]:
-        with self._lock:
-            unknown = [d for d in domains if d not in self.index.domain_to_idx]
-            if unknown:
-                raise ValueError(f"Unknown cartridge domain(s): {unknown}")
-            self.auto_page = False
-            self.active_manual = list(dict.fromkeys(domains))
-            paths = [self.index.base_glue.path] if (self.index.base_glue and self.index.base_glue.path) else []
-            for d in self.active_manual:
-                p = self.index.entries[self.index.domain_to_idx[d]].path
-                if p is not None:
-                    paths.append(p)
-            info = self.rt.mount(*paths) if paths else self.rt.mount()
-            return {"active_cartridges": list(self.active_manual), "auto_page": False, "mount_ms": info.get("mount_ms", 0.0)}
-
-    def set_autopage(self, enabled: bool, max_active: int | None = None) -> dict[str, Any]:
-        with self._lock:
-            self.auto_page = bool(enabled)
-            if max_active is not None:
-                self.pager.max_active = max(1, int(max_active))
-            return {"auto_page": self.auto_page, "max_active": self.pager.max_active, "active_cartridges": self._active_domains()}
 
     def stream_chat(self, req: ChatRequest) -> tuple[Iterator[str], dict[str, Any]]:
         prompt = format_chat_prompt(req.messages)
@@ -200,7 +211,7 @@ class LiveLoomBackend:
         return _gen(), meta
 
 
-class LiveQwen35Backend:
+class LiveQwen35Backend(_BaseLiveBackend):
     """Standalone 5.52 GB LoomCore-Qwen3.5-397B backend with SVD keys & optional live NVMe `os.pread` paging."""
 
     def __init__(
@@ -250,9 +261,10 @@ class LiveQwen35Backend:
         self.scry_edges = load_sparse_scry_edges(scry_graph)
         self.ctrl = AutoPagingController(self.rt, self.pager, scry_edges=self.scry_edges, lookahead_gamma=lookahead_gamma)
         self.nvme_store = RawSafetensorsExpertStore(Path(donor_dir).expanduser()) if donor_dir else None
+        pin_mask = self.index.base_mask.reshape(spec.num_moe_layers, spec.num_experts) if (self.index.base_glue is not None) else None
         self.nvme_pager = PromptCompiledExpertPager(
             self.nvme_store, layer_start=spec.layer_start, num_layers=spec.num_moe_layers, num_experts=spec.num_experts,
-            scry_edges=self.scry_edges, lookahead_gamma=lookahead_gamma,
+            pinned_mask=pin_mask, scry_edges=self.scry_edges, lookahead_gamma=lookahead_gamma,
         ) if self.nvme_store else None
 
         if self.native:
@@ -271,9 +283,6 @@ class LiveQwen35Backend:
         self.ctrl.ensure_base_mounted()
         print(f"[loom serve] Ready ({self.model_id} | arch=qwen35 | nvme_paging={bool(self.nvme_pager)} | RAM={mx.get_active_memory()/1e9:.2f} GB)", flush=True)
 
-    def _active_domains(self) -> list[str]:
-        return list(self.pager.active_domains) if self.auto_page else list(self.active_manual)
-
     def status(self) -> dict[str, Any]:
         return {
             "mode": "live_mlx", "arch": self.spec.arch, "model_id": self.model_id,
@@ -287,34 +296,17 @@ class LiveQwen35Backend:
             "recent_events": [serialize_page_event(e) for e in self.ctrl.events[-8:]],
         }
 
-    def list_cartridges(self) -> list[dict[str, Any]]:
-        act = set(self._active_domains())
-        return [{"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i])} for i, e in enumerate(self.index.entries)]
-
-    def mount_domains(self, domains: Sequence[str]) -> dict[str, Any]:
-        with self._lock:
-            unknown = [d for d in domains if d not in self.index.domain_to_idx]
-            if unknown:
-                raise ValueError(f"Unknown cartridge domain(s): {unknown}")
-            self.auto_page = False
-            self.active_manual = list(dict.fromkeys(domains))
-            paths = [self.index.base_glue.path] if (self.index.base_glue and self.index.base_glue.path) else []
-            for d in self.active_manual:
-                p = self.index.entries[self.index.domain_to_idx[d]].path
-                if p is not None:
-                    paths.append(p)
-            info = self.rt.mount(*paths) if paths else self.rt.mount()
-            return {"active_cartridges": list(self.active_manual), "auto_page": False, "mount_ms": info.get("mount_ms", 0.0)}
-
-    def set_autopage(self, enabled: bool, max_active: int | None = None) -> dict[str, Any]:
-        with self._lock:
-            self.auto_page = bool(enabled)
-            if max_active is not None:
-                self.pager.max_active = max(1, int(max_active))
-            return {"auto_page": self.auto_page, "max_active": self.pager.max_active, "active_cartridges": self._active_domains()}
+    def _format_prompt(self, messages: Sequence[dict[str, str]]) -> str:
+        apply_tpl = getattr(self.rt.tokenizer, "apply_chat_template", None)
+        if callable(apply_tpl) and getattr(self.rt.tokenizer, "chat_template", None):
+            try:
+                return str(apply_tpl(list(messages), tokenize=False, add_generation_prompt=True, enable_thinking=False))
+            except TypeError:
+                return str(apply_tpl(list(messages), tokenize=False, add_generation_prompt=True))
+        return format_chat_prompt(messages)
 
     def stream_chat(self, req: ChatRequest) -> tuple[Iterator[str], dict[str, Any]]:
-        prompt = format_chat_prompt(req.messages)
+        prompt = self._format_prompt(req.messages)
         meta: dict[str, Any] = {
             "active_cartridges": [], "page_events": [],
             "prompt_tokens": len(self.rt.tokenizer.encode(prompt, add_special_tokens=False)),
@@ -324,14 +316,21 @@ class LiveQwen35Backend:
         def _gen() -> Iterator[str]:
             with self._lock:
                 if self.nvme_pager is not None:
+                    has_l1 = self.index.base_glue is not None
+                    if has_l1:
+                        self.rt.core.unmount_dynamic()
                     ids = list(self.rt.tokenizer.encode(prompt, add_special_tokens=False))
                     self.ctrl.enable_telemetry(True)
                     _ = self.rt.forward_native(ids, cache=None)
                     mass = self.ctrl.drain_flat_mass()
                     self.ctrl.enable_telemetry(False)
                     comp = self.nvme_pager.compile_for_mass(mass, budget_k=self.budget_k, per_layer_min=4, fetch_weights=True)
-                    m_info = self.rt.mount_raw_tensors(comp["expert_map"], comp["tensors"])
-                    meta["nvme_compiled"] = {"n_experts": comp["n_compiled_experts"], "kept_mass": comp["compiled_kept_mass"], "pread_ms": comp["io_stats"]["elapsed_ms"], "mount_ms": m_info["mount_ms"]}
+                    m_info = self.rt.mount_raw_tensors(comp["expert_map"], comp["tensors"], overlay=has_l1)
+                    meta["nvme_compiled"] = {
+                        "n_experts": comp["n_compiled_experts"], "base_mass": comp["base_kept_mass"],
+                        "kept_mass": comp["compiled_kept_mass"], "pread_ms": comp["io_stats"]["elapsed_ms"], "mount_ms": m_info["mount_ms"],
+                    }
+                    print(f"  [NVMe PAGER] +{comp['n_compiled_experts']}E mass={comp['base_kept_mass']:.2f}->{comp['compiled_kept_mass']:.2f} ({comp['io_stats']['elapsed_ms']:.0f}ms io, {m_info['mount_ms']:.0f}ms mount)", flush=True)
                 elif self.auto_page and len(self.index.entries) > 0:
                     ids = list(self.rt.tokenizer.encode(prompt, add_special_tokens=False))
                     self.ctrl.enable_telemetry(True)
@@ -342,7 +341,7 @@ class LiveQwen35Backend:
                         meta["page_events"].append(serialize_page_event(ev))
 
                 stats: dict[str, Any] = {}
-                stops = req.stop or ("\nUser:", "\n\n\n")
+                stops = req.stop or ("<|im_end|>", "<|endoftext|>")
                 try:
                     for _tok, piece in self.streamer.stream(prompt, max_tokens=req.max_tokens, stop_strings=stops, stats_out=stats):
                         yield piece
@@ -383,10 +382,11 @@ def create_live_backend(
     bg = Path(base_glue_dir).expanduser() if base_glue_dir else None
 
     if spec.arch == "qwen35":
+        k_397 = Path(key_dir).expanduser() if key_dir else None
         return LiveQwen35Backend(
-            core_dir=c_dir, spec=spec, cart_dirs=cart_dirs, host_key=host_key, key_dir=k_dir,
+            core_dir=c_dir, spec=spec, cart_dirs=[], host_key=host_key, key_dir=k_397,
             base_glue_dir=bg, scry_graph=scry_graph, donor_dir=donor_dir, budget_k=budget_k,
-            svd_rank=svd_rank, max_active=max_active, bf16_host=bf16_host, native=native,
+            svd_rank=svd_rank, max_active=max_active, bf16_host=bf16_host, native=(native or k_397 is None),
         )
     return LiveLoomBackend(
         core_dir=c_dir, spec=spec, cart_dirs=cart_dirs, host_key=host_key, key_dir=k_dir,

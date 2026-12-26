@@ -22,19 +22,15 @@ def collect_cartridge_provenance(cart_dirs: Sequence[Path], *, use_ctrl: bool = 
         m = json.loads(mp.read_text(encoding="utf-8")) if mp.is_file() else {}
         mech = m.get("discovery_mechanism") or m.get("mechanism") or "unlabeled"
         records.append({
-            "path": str(cd),
-            "domain": m.get("domain_id") or m.get("domain") or Path(cd).name,
-            "mechanism": "random_ctrl" if use_ctrl else str(mech),
-            "delta_of": m.get("delta_of"),
-            "use_ctrl": bool(use_ctrl),
+            "path": str(cd), "domain": m.get("domain_id") or m.get("domain") or Path(cd).name,
+            "mechanism": "random_ctrl" if use_ctrl else str(mech), "delta_of": m.get("delta_of"), "use_ctrl": bool(use_ctrl),
         })
     return records
 
 
 def resolve_cartridge_chain(cart_dirs: Sequence[Path]) -> list[Path]:
     """Expand `delta_of` dependencies into an ordered unique list `[base..., cart...]`."""
-    resolved: list[Path] = []
-    seen: set[Path] = set()
+    resolved, seen = [], set()
 
     def _visit(cd: Path) -> None:
         p = Path(cd).resolve()
@@ -42,13 +38,10 @@ def resolve_cartridge_chain(cart_dirs: Sequence[Path]) -> list[Path]:
             return
         mp = p / "manifest.json"
         if mp.is_file():
-            m = json.loads(mp.read_text(encoding="utf-8"))
-            base_ref = m.get("delta_of")
+            base_ref = json.loads(mp.read_text(encoding="utf-8")).get("delta_of")
             if base_ref:
                 bp = Path(base_ref)
-                if not bp.is_absolute():
-                    bp = (p.parent / bp).resolve()
-                _visit(bp)
+                _visit(bp if bp.is_absolute() else (p.parent / bp).resolve())
         seen.add(p)
         resolved.append(p)
 
@@ -85,6 +78,8 @@ def make_sparse_qwen35_moe(
             self.routing_policy = str(routing_policy)
             self._lut: mx.array | None = None
             self._projs: dict[str, tuple[mx.array, mx.array, mx.array | None]] | None = None
+            self._dyn_lut: mx.array | None = None
+            self._dyn_projs: dict[str, tuple[mx.array, mx.array, mx.array | None]] | None = None
             self._telemetry_enabled: bool = False
             self._telemetry_buf: list[tuple[mx.array, mx.array]] = []
 
@@ -98,27 +93,44 @@ def make_sparse_qwen35_moe(
             self._telemetry_buf.clear()
             return out
 
+        def _build_lut(self, expert_ids: Sequence[int]) -> mx.array:
+            lut = np.full((self.num_experts,), -1, dtype=np.int32)
+            for li, ge in enumerate(expert_ids):
+                lut[int(ge)] = li
+            return mx.array(lut, dtype=mx.int32)
+
         def mount(self, expert_ids: Sequence[int], projs: Mapping[str, tuple[mx.array, mx.array, mx.array | None]]) -> None:
             if not expert_ids:
                 self._lut, self._projs = None, None
                 return
-            lut = np.full((self.num_experts,), -1, dtype=np.int32)
-            for li, ge in enumerate(expert_ids):
-                lut[int(ge)] = li
-            self._lut = mx.array(lut, dtype=mx.int32)
-            self._projs = dict(projs)
+            self._lut, self._projs = self._build_lut(expert_ids), dict(projs)
 
-        def _qmm(self, x: mx.array, name: str, local_i: mx.array) -> mx.array:
-            w, sc, bi = self._projs[name]
+        def mount_dynamic(self, expert_ids: Sequence[int], projs: Mapping[str, tuple[mx.array, mx.array, mx.array | None]]) -> None:
+            if not expert_ids:
+                self._dyn_lut, self._dyn_projs = None, None
+                return
+            self._dyn_lut, self._dyn_projs = self._build_lut(expert_ids), dict(projs)
+
+        def _qmm(self, x: mx.array, projs: Mapping[str, Any], name: str, local_i: mx.array) -> mx.array:
+            w, sc, bi = projs[name]
             return mx.gather_qmm(
                 x, w, sc, bi, rhs_indices=local_i, transpose=True,
                 group_size=self.group_size, bits=self.bits, mode="affine", sorted_indices=False,
             )
 
+        def _eval_bank(self, x_in: mx.array, projs: Mapping[str, Any], local: mx.array, mask: mx.array, scores: mx.array) -> tuple[mx.array, mx.array]:
+            safe_l = mx.where(mask, local, mx.zeros_like(local))
+            w_m = mx.where(mask, scores, mx.zeros_like(scores))
+            x_g = self._qmm(x_in, projs, "gate_proj", safe_l)
+            x_u = self._qmm(x_in, projs, "up_proj", safe_l)
+            y = self._qmm(nn.silu(x_g) * x_u, projs, "down_proj", safe_l).squeeze(-2)
+            return (y * w_m[..., None].astype(y.dtype)).sum(axis=-2), w_m.sum(axis=-1, keepdims=True)
+
         def __call__(self, x: mx.array) -> mx.array:
             shared_y = mx.sigmoid(self.shared_expert_gate(x)) * self.shared_expert(x)
-            has_experts = self._projs is not None and self._lut is not None
-            if not has_experts and not self._telemetry_enabled:
+            has_base = self._projs is not None and self._lut is not None
+            has_dyn = self._dyn_projs is not None and self._dyn_lut is not None
+            if not (has_base or has_dyn) and not self._telemetry_enabled:
                 return shared_y
 
             gates = mx.softmax(self.gate(x), axis=-1, precise=True)
@@ -128,25 +140,27 @@ def make_sparse_qwen35_moe(
                 scores = scores / scores.sum(axis=-1, keepdims=True)
             if self._telemetry_enabled:
                 self._telemetry_buf.append((inds, scores))
-            if not has_experts:
+            if not (has_base or has_dyn):
                 return shared_y
 
-            local = self._lut[inds]
-            present = local >= 0
-            safe_l = mx.where(present, local, mx.zeros_like(local))
-            w_m = mx.where(present, scores, mx.zeros_like(scores))
-            if self.routing_policy == "renorm_if_hit":
-                kept = w_m.sum(axis=-1, keepdims=True)
-                w_m = mx.where(kept > 0, w_m / mx.maximum(kept, 1e-8), w_m)
-
             x_in = mx.expand_dims(x, (-2, -3))
-            x_g = self._qmm(x_in, "gate_proj", safe_l)
-            x_u = self._qmm(x_in, "up_proj", safe_l)
-            y = self._qmm(nn.silu(x_g) * x_u, "down_proj", safe_l).squeeze(-2)
-            routed = (y * w_m[..., None].astype(y.dtype)).sum(axis=-2)
-            if self.routing_policy == "kept_mass":
-                kept = w_m.sum(axis=-1, keepdims=True).astype(routed.dtype)
-                routed = routed * kept
+            routed: mx.array | None = None
+            kept: mx.array | None = None
+            base_hit: mx.array | None = None
+            if has_base:
+                b_loc = self._lut[inds]
+                base_hit = b_loc >= 0
+                routed, kept = self._eval_bank(x_in, self._projs, b_loc, base_hit, scores)
+            if has_dyn:
+                d_loc = self._dyn_lut[inds]
+                d_hit = (d_loc >= 0) if base_hit is None else ((d_loc >= 0) & (~base_hit))
+                r_d, k_d = self._eval_bank(x_in, self._dyn_projs, d_loc, d_hit, scores)
+                routed = r_d if routed is None else (routed + r_d)
+                kept = k_d if kept is None else (kept + k_d)
+            if self.routing_policy == "renorm_if_hit":
+                routed = mx.where(kept > 0, routed / mx.maximum(kept, 1e-8).astype(routed.dtype), routed)
+            elif self.routing_policy == "kept_mass":
+                routed = routed * kept.astype(routed.dtype)
             return routed + shared_y
 
     return SparseQwen35Moe()
@@ -158,8 +172,16 @@ class StandaloneQwen35Core:
     def __init__(self, core_dir: Path, *, routing_policy: str = "zero_masked"):
         import mlx.core as mx
         import mlx.nn as nn
-        from mlx_lm.models.qwen3_5 import TextModel, TextModelArgs
         from transformers import AutoTokenizer
+
+        try:
+            from mlx_lm.models.qwen3_5 import TextModel as _TM, TextModelArgs
+            _new_api = False
+        except ImportError:
+            from mlx_lm.models.cache import ArraysCache, KVCache
+            from mlx_lm.models.qwen3_5.config import TextModelArgs
+            from mlx_lm.models.qwen3_5.model import Qwen3_5TextModel as _TM
+            _new_api = True
 
         t0 = time.perf_counter()
         self.core_dir = Path(core_dir)
@@ -168,20 +190,28 @@ class StandaloneQwen35Core:
         self.targs = TextModelArgs.from_dict(tc)
         self.tok = AutoTokenizer.from_pretrained(str(self.core_dir))
 
-        model = TextModel(self.targs)
+        if _new_api:
+            class _Wrap(nn.Module):
+                def __init__(self, a: Any) -> None:
+                    super().__init__()
+                    self.model = _TM(a)
+                    if not a.tie_word_embeddings:
+                        self.lm_head = nn.Linear(a.hidden_size, a.vocab_size, bias=False)
+
+                def make_cache(self) -> list[Any]:
+                    return [ArraysCache(size=2) if l.is_linear else KVCache() for l in self.model.layers]
+
+            model: Any = _Wrap(self.targs)
+        else:
+            model = _TM(self.targs)
         for lyr in model.model.layers:
             lyr.mlp = make_sparse_qwen35_moe(
-                lyr.mlp,
-                num_experts=self.targs.num_experts,
-                top_k=self.targs.num_experts_per_tok,
-                norm_topk_prob=self.targs.norm_topk_prob,
-                bits=4,
-                group_size=64,
-                routing_policy=routing_policy,
+                lyr.mlp, num_experts=self.targs.num_experts, top_k=self.targs.num_experts_per_tok,
+                norm_topk_prob=self.targs.norm_topk_prob, bits=4, group_size=64, routing_policy=routing_policy,
             )
 
         raw = mx.load(str(self.core_dir / "loomcore.safetensors"))
-        w = {(k[len("language_model."):] if k.startswith("language_model.") else k): v for k, v in raw.items()}
+        w = {(k[15:] if k.startswith("language_model.") else k): v for k, v in raw.items()}
         del raw
         wkeys = set(w.keys())
         q_cfg = cfg.get("quantization", {"bits": 4, "group_size": 64, "mode": "affine"})
@@ -201,16 +231,20 @@ class StandaloneQwen35Core:
         del w
         gc.collect()
         mx.clear_cache()
-        self.model = model
-        self.load_s = round(time.perf_counter() - t0, 2)
+        self.model, self.load_s = model, round(time.perf_counter() - t0, 2)
 
     def unmount(self) -> None:
         import mlx.core as mx
-
         for lyr in self.model.model.layers:
             lyr.mlp.mount([], {})
-        gc.collect()
-        mx.clear_cache()
+            lyr.mlp.mount_dynamic([], {})
+        gc.collect(); mx.clear_cache()
+
+    def unmount_dynamic(self) -> None:
+        import mlx.core as mx
+        for lyr in self.model.model.layers:
+            lyr.mlp.mount_dynamic([], {})
+        gc.collect(); mx.clear_cache()
 
 
 class Qwen35LoomRuntime:
@@ -221,18 +255,13 @@ class Qwen35LoomRuntime:
             if core_dir is None:
                 raise ValueError("Provide either core_dir or an injected core object.")
             core = StandaloneQwen35Core(Path(core_dir), routing_policy=routing_policy)
-        self.core = core
-        self.model = core.model
-        self.tokenizer = core.tok
-        self.targs = core.targs
-        self.load_s = getattr(core, "load_s", 0.0)
-        self.mounted_provenance: list[dict[str, Any]] = []
+        self.core, self.model, self.tokenizer, self.targs = core, core.model, core.tok, core.targs
+        self.load_s, self.mounted_provenance = getattr(core, "load_s", 0.0), []
 
     def make_cache(self) -> list[Any]:
         if hasattr(self.model, "make_cache"):
             return self.model.make_cache()
         from mlx_lm.models.cache import make_prompt_cache
-
         return make_prompt_cache(self.model)
 
     def unmount(self) -> None:
@@ -272,14 +301,7 @@ class Qwen35LoomRuntime:
         for li, ld in sorted(by_l.items()):
             eids = sorted(ld.keys())
             union_k += len(eids)
-            projs = {
-                p: (
-                    mx.stack([ld[e][p][0] for e in eids], axis=0),
-                    mx.stack([ld[e][p][1] for e in eids], axis=0),
-                    mx.stack([ld[e][p][2] for e in eids], axis=0),
-                )
-                for p in ("gate_proj", "up_proj", "down_proj")
-            }
+            projs = {p: tuple(mx.stack([ld[e][p][k] for e in eids], axis=0) for k in range(3)) for p in ("gate_proj", "up_proj", "down_proj")}
             self.model.model.layers[li].mlp.mount(eids, projs)
             mx.eval(*[t for tup in projs.values() for t in tup])
             ld.clear()
@@ -296,12 +318,13 @@ class Qwen35LoomRuntime:
         raw_tensors: dict[int, dict[str, dict[str, tuple[np.ndarray, str]]]],
         *,
         provenance_label: str = "prompt_compiled_nvme_pread",
+        overlay: bool = False,
     ) -> dict[str, Any]:
         """Mount `os.pread`-fetched raw numpy/BF16 expert slices directly into MLX without temp files."""
         import mlx.core as mx
 
         t0 = time.perf_counter()
-        self.unmount()
+        self.core.unmount_dynamic() if overlay else self.unmount()
 
         def _np_to_mx(arr: np.ndarray, dt_str: str) -> mx.array:
             return mx.array(arr, dtype=mx.uint16).view(mx.bfloat16) if (dt_str == "BF16" and arr.dtype == np.uint16) else mx.array(arr)
@@ -317,31 +340,33 @@ class Qwen35LoomRuntime:
                 p: (_np_to_mx(*pdict[p]["weight"]), _np_to_mx(*pdict[p]["scales"]), _np_to_mx(*pdict[p]["biases"]) if "biases" in pdict[p] else None)
                 for p in ("gate_proj", "up_proj", "down_proj")
             }
-            self.model.model.layers[li].mlp.mount(clean_ids, projs)
+            mlp = self.model.model.layers[li].mlp
+            mlp.mount_dynamic(clean_ids, projs) if overlay else mlp.mount(clean_ids, projs)
             mx.eval(*[t for tup in projs.values() for t in tup if t is not None])
         gc.collect()
         mx.clear_cache()
-        prov = [{"domain": "prompt_compiled_dynamic", "mechanism": provenance_label, "union_k": union_k}]
-        self.mounted_provenance = prov
+        prov = [{"domain": "prompt_compiled_dynamic", "mechanism": provenance_label, "union_k": union_k, "overlay": bool(overlay)}]
+        if not overlay:
+            self.mounted_provenance = prov
         return {"union_k": union_k, "mount_ms": round((time.perf_counter() - t0) * 1000.0, 1), "provenance": prov}
 
     def embed_tokens(self, token_ids: Sequence[int]) -> Any:
         import mlx.core as mx
-
         return self.model.model.embed_tokens(mx.array([list(token_ids)], dtype=mx.int32))
 
     def _run_layers(self, x: Any, start_layer: int, cache: list[Any] | None) -> Any:
-        from mlx_lm.models.base import create_attention_mask, create_ssm_mask
+        try:
+            from mlx_lm.models.base import create_attention_mask, create_ssm_mask
+        except ImportError:
+            from mlx_lm.layers.attention import create_attention_mask
+            from mlx_lm.layers.recurrent import create_ssm_mask
 
         inner = self.model.model
         layers = inner.layers
         fa_idx = next((i for i in range(start_layer, len(layers)) if not layers[i].is_linear), None)
         ssm_idx = next((i for i in range(start_layer, len(layers)) if layers[i].is_linear), None)
-        fa_cache = cache[fa_idx] if (cache is not None and fa_idx is not None) else None
-        ssm_cache = cache[ssm_idx] if (cache is not None and ssm_idx is not None) else None
-        fa_mask = create_attention_mask(x, fa_cache) if fa_idx is not None else None
-        ssm_mask = create_ssm_mask(x, ssm_cache) if ssm_idx is not None else None
-
+        fa_mask = create_attention_mask(x, cache[fa_idx] if (cache and fa_idx is not None) else None) if fa_idx is not None else None
+        ssm_mask = create_ssm_mask(x, cache[ssm_idx] if (cache and ssm_idx is not None) else None) if ssm_idx is not None else None
         for li in range(start_layer, len(layers)):
             lyr = layers[li]
             x = lyr(x, mask=ssm_mask if lyr.is_linear else fa_mask, cache=None if cache is None else cache[li])
@@ -353,12 +378,10 @@ class Qwen35LoomRuntime:
 
     def forward_from_cut(self, cut_layer: int, h_in: Any, cache: list[Any] | None = None) -> Any:
         import mlx.core as mx
-
         return self._run_layers(h_in.astype(mx.bfloat16), start_layer=int(cut_layer), cache=cache)
 
     def native_prose_ppl(self, passages: Sequence[str]) -> float:
         import mlx.core as mx
-
         total_nll, total_toks = 0.0, 0
         for txt in passages:
             ids = list(self.tokenizer.encode(txt, add_special_tokens=False))
@@ -366,10 +389,8 @@ class Qwen35LoomRuntime:
                 continue
             lg = self.forward_native(ids[:-1], cache=None)[0].astype(mx.float32)
             mx.eval(lg)
-            v = np.asarray(lg, dtype=np.float64)
-            targets = np.asarray(ids[1:], dtype=np.int64)
+            v, targets = np.asarray(lg, dtype=np.float64), np.asarray(ids[1:], dtype=np.int64)
             m = v.max(axis=-1, keepdims=True)
-            lse = m[:, 0] + np.log(np.sum(np.exp(v - m), axis=-1))
-            total_nll += float(np.sum(lse - v[np.arange(len(targets)), targets]))
+            total_nll += float(np.sum(m[:, 0] + np.log(np.sum(np.exp(v - m), axis=-1)) - v[np.arange(len(targets)), targets]))
             total_toks += len(targets)
         return round(math.exp(total_nll / max(1, total_toks)), 4)

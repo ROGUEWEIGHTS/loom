@@ -223,5 +223,5 @@ def add_serve_subcommands(sub: argparse._SubParsersAction) -> None:
 
     p_ch = sub.add_parser("chat", help="Interactive terminal chat client connected to `loom serve`")
     p_ch.add_argument("--url", default="http://127.0.0.1:8790")
-    p_ch.add_argument("--max-tokens", type=int, default=192)
+    p_ch.add_argument("--max-tokens", type=int, default=512)
     p_ch.set_defaults(func=lambda a: run_chat_client(a.url, max_tokens=a.max_tokens))

@@ -44,6 +44,25 @@ def _argmax_id(logits_row: Any) -> int:
     return int(np.argmax(np.asarray(logits_row)))
 
 
+def _eos_id_set(tokenizer: Any) -> set[int]:
+    out: set[int] = set()
+    raw = getattr(tokenizer, "eos_token_id", None)
+    if isinstance(raw, int):
+        out.add(raw)
+    elif isinstance(raw, (list, tuple, set)):
+        out.update(int(x) for x in raw if x is not None)
+    conv = getattr(tokenizer, "convert_tokens_to_ids", None)
+    if callable(conv):
+        for tok_s in ("<|im_end|>", "<|endoftext|>"):
+            try:
+                tid = conv(tok_s)
+                if isinstance(tid, int) and tid >= 0:
+                    out.add(tid)
+            except Exception:
+                pass
+    return out
+
+
 class Native397BStreamer:
     """True O(1) incremental KV+SSM-cached streaming decoder for standalone LoomCore-Qwen3.5-397B."""
 
@@ -67,11 +86,11 @@ class Native397BStreamer:
 
         all_ids = list(ids)
         prev_dec = self.rt.tokenizer.decode(all_ids)
-        eos = getattr(self.rt.tokenizer, "eos_token_id", None)
+        eos_ids = _eos_id_set(self.rt.tokenizer)
         acc, n_gen = "", 0
         try:
             for step in range(max_tokens):
-                if eos is not None and tok == eos:
+                if tok in eos_ids:
                     break
                 all_ids.append(tok)
                 piece, prev_dec = _decode_utf8_delta(self.rt.tokenizer, all_ids, prev_dec)
@@ -253,11 +272,11 @@ class CrossFamily397BStreamer:
 
         last_tap, d_all_ids, prev_h_ids = xh[-1:, :], list(d_ids), h_ids
         prev_dec = self.rt.tokenizer.decode(d_all_ids)
-        eos = getattr(self.rt.tokenizer, "eos_token_id", None)
+        eos_ids = _eos_id_set(self.rt.tokenizer)
         acc, n_gen, n_rewinds = "", 0, 0
         try:
             for step in range(max_tokens):
-                if eos is not None and tok == eos:
+                if tok in eos_ids:
                     break
                 d_all_ids.append(tok)
                 piece, prev_dec = _decode_utf8_delta(self.rt.tokenizer, d_all_ids, prev_dec)

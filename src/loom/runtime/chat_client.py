@@ -9,7 +9,7 @@ from typing import Any
 import urllib.request
 
 
-def run_chat_client(base_url: str = "http://127.0.0.1:8790", *, max_tokens: int = 192) -> None:
+def run_chat_client(base_url: str = "http://127.0.0.1:8790", *, max_tokens: int = 512) -> None:
     """Interactive terminal chat client with live Cartridge Bay slash controls."""
     url = base_url.rstrip("/")
     messages: list[dict[str, str]] = []
@@ -66,7 +66,6 @@ def run_chat_client(base_url: str = "http://127.0.0.1:8790", *, max_tokens: int 
             "messages": messages,
             "stream": True,
             "max_tokens": max_tokens,
-            "stop": ["\n\n"],
         }).encode()
         req = urllib.request.Request(
             f"{url}/v1/chat/completions",
@@ -95,5 +94,7 @@ def run_chat_client(base_url: str = "http://127.0.0.1:8790", *, max_tokens: int 
         print()
         if last_loom:
             ev_s = f" | swaps={len(last_loom.get('page_events', []))}" if last_loom.get("page_events") else ""
-            print(f"  [bay={last_loom.get('active_cartridges', [])}{ev_s} | {last_loom.get('decode_tok_s', 0):.1f} tok/s]")
+            nv = last_loom.get("nvme_compiled")
+            nv_s = f" | nvme=+{nv['n_experts']}E mass={nv.get('base_mass', 0):.0%}->{nv['kept_mass']:.0%}" if nv else ""
+            print(f"  [bay={last_loom.get('active_cartridges', [])}{ev_s}{nv_s} | {last_loom.get('decode_tok_s', 0):.1f} tok/s]")
         messages.append({"role": "assistant", "content": "".join(acc)})
