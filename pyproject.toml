@@ -27,9 +27,9 @@ dependencies = [
 
 [project.optional-dependencies]
 mlx = [
-    "mlx>=0.22",
-    "mlx-lm>=0.22",
-    "transformers>=4.46",
+    "mlx>=0.26",
+    "mlx-lm>=0.26",
+    "transformers>=4.53",
     "safetensors>=0.4",
 ]
 dev = [
@@ -39,7 +39,7 @@ dev = [
 [project.urls]
 Homepage = "https://rogueweights.com"
 Repository = "https://github.com/rogueweights/loom"
-"Hugging Face" = "https://huggingface.co/rogueweights"
+"Hugging Face" = "https://huggingface.co/RogueWeights"
 
 [project.scripts]
 loom = "loom.cli:main"

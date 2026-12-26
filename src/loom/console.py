@@ -116,11 +116,21 @@ class LoomConsole:
 
     def _sync_mounts(self) -> dict[str, Any]:
         paths: list[Path] = []
+        missing_ctrl: list[str] = []
         for k in self.active_keys:
             sl = self.slot_by_key.get(k)
             if sl is None or not sl.available:
                 continue
-            paths.append(sl.ctrl_dir if (self.ctrl_mode and sl.has_ctrl) else sl.cart_dir)
+            if self.ctrl_mode and not sl.has_ctrl:
+                missing_ctrl.append(sl.domain_id)
+                continue
+            paths.append(sl.ctrl_dir if self.ctrl_mode else sl.cart_dir)
+        if missing_ctrl:
+            self.ctrl_mode = False
+            raise RuntimeError(
+                f"Random control (.ctrl) not installed for {', '.join(missing_ctrl)}. "
+                f"Re-run `loom pull {' '.join(missing_ctrl)}` without --no-controls."
+            )
         if not paths:
             self.rt.unmount(keep_l00_forge=True)
             self.mount_info = {"union_k": 0, "mounted_mb": 0.0, "mount_ms": 0.0}
@@ -229,6 +239,18 @@ class LoomConsole:
         return {"base": base_text, "loom": loom_text, "tok_s": self.last_tok_s, "ttft_ms": self.last_ttft_ms, "ram_gb": act_gb, "is_ctrl": self.ctrl_mode}
 
     def run_demo(self, *, pace_s: float = 1.4) -> list[dict[str, Any]]:
+        missing_slots = [self.slot_by_key[k].domain_id for k in CHIMERA_KEYS if not self.slot_by_key[k].available]
+        sw_missing_ctrl = self.slot_by_key["1"].available and not self.slot_by_key["1"].has_ctrl
+        if missing_slots or sw_missing_ctrl:
+            msg = []
+            if missing_slots:
+                msg.append(f"missing Chimera demo cartridges: {', '.join(missing_slots)}")
+            if sw_missing_ctrl:
+                msg.append("missing swahili_vocab .ctrl random control")
+            raise SystemExit(
+                f"Cannot run full 5-act demo ({'; '.join(msg)}).\n"
+                "Run `loom pull --bundle chimera` first, or use `loom console` interactively with your installed cartridges."
+            )
         by_id = {p.id: p for p in SHOWCASE_PROMPTS}
         acts: list[tuple[str, Sequence[str], bool, ShowcasePrompt]] = [
             ("Act 1 · Snap Swahili", ("1",), False, by_id["swahili_fish"]),
@@ -278,7 +300,11 @@ class LoomConsole:
                 self.set_slots((), ctrl_mode=False)
             elif low == "r":
                 self.ctrl_mode = not self.ctrl_mode
-                self._sync_mounts()
+                try:
+                    self._sync_mounts()
+                except RuntimeError as exc:
+                    print("\n" + self.th.red(f"⚠ {exc}"), flush=True)
+                    time.sleep(1.8)
             elif low == "p":
                 self._preset_menu()
             elif low == "t":

@@ -12,11 +12,11 @@
 
 Snap **`~906 MB` Q4 skill cartridges** (`94.4%` pruned from a 35B MoE — or **`~253 MB`** as lossless delta packs) onto a **1B open-weight model** like AllenAI `OLMo-2-1B` or Google `Gemma-3-1B` in **`~145 ms`** — with **zero fine-tuning, zero distillation, zero modification of host weights, zero 35B model in RAM, and zero external patches**.
 
-- **Runs on a base 16 GB MacBook:** `4.45–4.77 GB` peak RAM (1 cartridge) · `6.69 GB` (5 stacked) · `7.24 GB` (8-cartridge Chimera stack)
-- **Fast streaming decode:** `44–68 tok/s` via true O(1) incremental KV-cached cross-family decoding (`TTFT ~100 ms`), powered by a **self-contained pure-MLX runtime** (no `omlx` or `mlx-vlm` required)
+- **Runs on a base 16 GB MacBook:** `4.45–4.76 GB` peak RAM (1 cartridge) · `6.69 GB` (5 stacked) · `7.24 GB` (8-cartridge Chimera stack)
+- **Fast streaming decode:** `44–68 tok/s` sustained multi-token decode (`28–33 tok/s` on 2–3 token single-word answers due to step-1 warmup) via true O(1) incremental KV-cached cross-family decoding (`TTFT ~100 ms`), powered by a **self-contained pure-MLX runtime** (no `omlx` or `mlx-vlm` required)
 - **Cross-family host portability:** Cartridges harvested **once** using Google `Gemma-3-1B` (SentencePiece 262K) plug straight into AllenAI `OLMo-2-1B` (BPE 100K) — swap only a `96 MB` linear `.loomkey` adapter
-- **3-architecture MoE donor universality:** Verified across **Alibaba `Qwen4-35B-A3B`** (GatedDeltaNet + 4-Bus HC), **Google `Gemma-4-26B-A4B`** (Post-Norm Transformer), and **NVIDIA `Nemotron-3-30B-A3B`** (Mamba-2 SSM) — all with **`0.0%` random controls**
-- **Built-in falsification:** Every cartridge ships with its exact layer-matched disjoint **Random Control** (`.ctrl`) — press `[R]` live in `loom console` and watch accuracy collapse to `0%`
+- **3-architecture MoE donor universality:** Verified across **Alibaba `Qwen4-35B-A3B`** (GatedDeltaNet + 4-Bus HC), **Google `Gemma-4-26B-A4B`** (Post-Norm Transformer), and **NVIDIA `Nemotron-3-30B-A3B`** (Mamba-2 SSM) — with **`0.0%` random controls** on unseen domains
+- **Built-in falsification:** Every cartridge ships with its exact layer-matched disjoint **Random Control** (`.ctrl`) — press `[R]` live in `loom console` and watch unseen skills (`Swahili`, `Finnish`, `Korean`, `Music`) collapse to **`0.0%`** (`0.0–37.5%` across all 10 starter domains)
 
 ---
 
@@ -31,13 +31,17 @@ pip install -e ".[mlx]"
 # (Or install directly from GitHub without cloning:)
 # pip install "rogueweights-loom[mlx] @ git+https://github.com/rogueweights/loom.git"
 
-# 2. Pull LoomCore Lite (2.84 GB), OLMo-2-1B FP16 .loomkey (96 MB), and the 8-cartridge Chimera bundle
+# 2. Quick try (~4.8 GB: LoomCore Lite + OLMo-2 key + Swahili + .ctrl)
+loom pull --bundle starter
+
+# Or pull the full 8-cartridge Chimera demo bundle (~17.5 GB with .ctrl controls; add --no-controls for ~10.2 GB)
+# (First `loom console` run also downloads ~3 GB ungated allenai/OLMo-2-0425-1B via mlx-lm; Gemma-3 requires HF gate approval.)
 loom pull --bundle chimera
 
 # 3. Launch the interactive Cartridge Console (toggle [1-9,M], [A] 8-Cart Chimera, [R] Random Ctrl)
 loom console
 
-# Or run the 45-second scripted 5-act showstopper demo:
+# Or run the scripted 5-act showstopper demo (requires `--bundle chimera`):
 loom console --demo
 ```
 
@@ -48,10 +52,11 @@ loom run --mount swahili finnish kanji hangul \
   --prompt "Word: water\n- Swahili: maji\n- Finnish: vesi\n- Japanese: 水\n- Korean: 물\n\nWord: hospital\n- Swahili:"
 ```
 
-Factor a local cartridge library into one shared `base_glue` + **`~253 MB` lossless delta cartridges** (pure CPU, bit-exact `BF16`/`U32` safetensors slicing):
+Factor a local cartridge library into one shared `base_glue` + **`~253 MB` lossless delta cartridges** (pure CPU, bit-exact `BF16`/`U32` safetensors slicing; auto-discovered by `loom list` / `loom console` in `cartridges_delta`):
 
 ```bash
-loom delta-pack --carts ~/.cache/loom/cartridges_q4/*.loomcart --out ~/.cache/loom/cartridges_delta --min-freq 3
+LOOM_DIR="${LOOM_HOME:-$HOME/.cache/loom}"
+loom delta-pack --carts "$LOOM_DIR"/cartridges_q4/*.loomcart --out "$LOOM_DIR/cartridges_delta" --min-freq 3
 ```
 
 ---
@@ -74,7 +79,7 @@ flowchart LR
     C1 -. "Zero-Masked Native Gating" .-> CORE
     C2 -. "Hot-Swap / Union Stack" .-> CORE
     C3 -. "Zero Weight Averaging" .-> CORE
-    CORE --> OUT["Live Cross-Family Stream<br/>44–68 tok/s · 4.5–7.3 GB RAM"]
+    CORE --> OUT["Live Cross-Family Stream<br/>44–68 tok/s · 4.5–7.2 GB RAM"]
 ```
 
 **Four architectural laws power Loom:**
@@ -99,11 +104,13 @@ Zeroing `Qwen4-35B`'s `17.9 GB` `L01 PLE` table collapses native `Qwen4` even wi
 | **`python_unix_cli`** | `83.3%` | `66.7%` | `4.2%` | **`95.8%`** |
 | **`sql_patterns`** | `50.0%` | `62.5%` | `12.5%` | **`87.5%`** |
 
+**Why modular cartridges instead of a single dense 7B Q4 model?** `LoomCore` handles back-half decoding in Qwen4's backbone/vocab while the foreign 1B host supplies universal semantics—giving you three capabilities a monolithic 7B lacks: (1) hot-swappable, associative skill composition ($\mathcal{S}_A \cup \mathcal{S}_B$) with zero retraining or catastrophic forgetting, (2) live falsifiable proof (`0.0%` random controls) that domain skills live inside `5.6%` of sparse experts, and (3) cross-family linear representation portability across unrelated tokenizers and 3 MoE donor architectures.
+
 ---
 
 ## Verified Benchmarks (`LoomCore v1.1 Lite` + Q4 Cartridges, Zero 35B Loaded)
 
-Every cartridge (`k=512`, `94.4%` of donor experts deleted) is harvested strictly on 24 probe prompts (zero probe/eval overlap) and tested against its own layer-matched disjoint **Random Control** (`.ctrl`).
+Every cartridge (`k=512`, `94.4%` of donor experts deleted) is harvested strictly via 24 probe prompts (zero probe/eval overlap) and evaluated on **first-token (`tok0`) exact match across `n=24` held-out 2-shot prompts per domain**, paired with its own layer-matched disjoint **Random Control** (`.ctrl`). *(Note: `loom` v0.1.0 ships the standalone runtime, CLI, interactive console, and lossless delta packer; `scry` provides static weight-geometry diagnostics, and the harvesting/key-fitting scripts are planned for a follow-up release.)*
 
 ### Starter 10-Cartridge Bay (`OLMo-2-1B` + `LoomCore v1.1 Lite`)
 

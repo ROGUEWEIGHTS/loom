@@ -37,6 +37,7 @@ def resolve_cartridge_names(items: Sequence[str]) -> list[str]:
     """Expand bundle names ('starter', 'chimera', 'all') or slot keys ('1', 'swahili') into domain IDs."""
     by_key = {k: dom for k, dom, _, _ in SLOT_SPECS}
     by_label = {lbl.lower(): dom for _, dom, lbl, _ in SLOT_SPECS}
+    aliases = {"hex": "hex_binary_math", "math": "hard_mult_2x2"}
     valid_doms = {dom for _, dom, _, _ in SLOT_SPECS}
 
     out: list[str] = []
@@ -48,6 +49,8 @@ def resolve_cartridge_names(items: Sequence[str]) -> list[str]:
             out.append(by_key[tok])
         elif tok in by_label:
             out.append(by_label[tok])
+        elif tok in aliases:
+            out.append(aliases[tok])
         elif tok in valid_doms:
             out.append(tok)
         else:

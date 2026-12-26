@@ -141,7 +141,7 @@ SHOWCASE_PROMPTS: tuple[ShowcasePrompt, ...] = (
         expected="Arc",
         stop_nl=True,
         max_tokens=10,
-        note="OLMo-2-1B jumps 25.0% -> 87.5% stacked (0.0% random ctrl)",
+        note="OLMo-2-1B jumps 25.0% -> 87.5% stacked (4.2% random ctrl)",
     ),
     ShowcasePrompt(
         id="music_tritone",
@@ -151,7 +151,7 @@ SHOWCASE_PROMPTS: tuple[ShowcasePrompt, ...] = (
         expected="tritone",
         stop_nl=True,
         max_tokens=10,
-        note="OLMo-2-1B jumps +70.8 pp on jazz & harmony (0.0% random ctrl)",
+        note="OLMo-2-1B jumps +58.3 pp single / +66.6 pp stacked on jazz & harmony (0.0% random ctrl)",
     ),
     ShowcasePrompt(
         id="hex_shift",
@@ -256,6 +256,7 @@ def discover_loom_assets(
 
     search_dirs = [
         root / "cartridges_q4",
+        root / "cartridges_delta",
         root / "cartridges_L04_k512_q4",
         root / "cartridges_wow_L04_k512_q4",
         root / "cartridges",

@@ -367,6 +367,11 @@ def pack_base_and_delta_cartridges(
         d_man["pruning"] = {**dict(man.get("pruning", {})), "delta_k_kept": d_k, "base_k_ref": b_ref_k, "base_k_shared": base_k}
         d_man["files"] = {"experts.safetensors": {"sha256": sha256_file(d_sf), "bytes": int(d_sf.stat().st_size)}}
         (d_dir / "manifest.json").write_text(json.dumps(d_man, indent=2) + "\n")
+        ctrl_src = cdir.parent / f"{cdir.name}.ctrl"
+        ctrl_dst = out_dir / f"{cdir.name}.ctrl"
+        if ctrl_src.is_dir() and not ctrl_dst.exists():
+            import shutil
+            shutil.copytree(ctrl_src, ctrl_dst)
         delta_summaries[dom] = {
             "delta_k": d_k,
             "base_ref_k": b_ref_k,

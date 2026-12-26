@@ -114,7 +114,9 @@ def _cmd_run(args: argparse.Namespace) -> None:
         sl = by_dom[d]
         if not sl.available:
             raise SystemExit(f"Cartridge {d!r} not found locally. Run `loom pull {d}`.")
-        cart_paths.append(sl.ctrl_dir if (args.control and sl.has_ctrl) else sl.cart_dir)
+        if args.control and not sl.has_ctrl:
+            raise SystemExit(f"Random control (.ctrl) for {d!r} not found locally. Re-run `loom pull {d}` without --no-controls.")
+        cart_paths.append(sl.ctrl_dir if args.control else sl.cart_dir)
 
     rt = LoomCoreRuntime(assets["core_dir"], load_l00_forge=True, verify_sha=args.verify_sha)
     if cart_paths:
