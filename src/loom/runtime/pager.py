@@ -62,6 +62,7 @@ class CartridgePager:
         evict_threshold: float = 0.006,
         swap_margin: float = 0.012,
         min_hold_steps: int = 2,
+        secondary_ratio: float = 0.0,
     ):
         self.index = index
         self.max_active = max(1, int(max_active))
@@ -71,6 +72,7 @@ class CartridgePager:
         self.evict_threshold = float(evict_threshold)
         self.swap_margin = float(swap_margin)
         self.min_hold_steps = max(0, int(min_hold_steps))
+        self.secondary_ratio = float(secondary_ratio)
 
         self._step = 0
         self._ema_mass: np.ndarray | None = None
@@ -129,6 +131,16 @@ class CartridgePager:
         prev_active = list(self._active)
         cands = self.index.score_router_mass(m, idf_alpha=self.idf_alpha)
         by_dom = {c.domain_id: c for c in cands}
+        top_score = cands[0].combined_score if cands else 0.0
+
+        # On a fresh prompt prefill, drop stale prior-turn domains that are weak on the new turn
+        if is_prefill and self.secondary_ratio > 0.0:
+            self._active = [
+                d for d in self._active
+                if by_dom[d].marginal_kept_mass >= self.mount_threshold
+                and by_dom[d].combined_score >= self.secondary_ratio * top_score
+            ]
+            self._mounted_at = {d: self._mounted_at.get(d, self._step) for d in self._active}
 
         kept: list[str] = []
         for dom in self._active:
@@ -143,6 +155,8 @@ class CartridgePager:
             step_cands = self.index.score_router_mass(m, covered_mask=self._covered_mask(), idf_alpha=self.idf_alpha)
             best = next((c for c in step_cands if c.domain_id not in self._active), None)
             if best is None or best.marginal_kept_mass < self.mount_threshold:
+                break
+            if self._active and self.secondary_ratio > 0.0 and best.combined_score < self.secondary_ratio * top_score:
                 break
             self._active.append(best.domain_id)
             self._mounted_at[best.domain_id] = self._step

@@ -83,7 +83,10 @@ class LiveLoomBackend:
         self.active_manual: list[str] = []
 
         self.index = _build_index_or_empty(cart_dirs, spec, base_glue_dir)
-        self.pager = CartridgePager(self.index, max_active=max_active, mount_threshold=0.020, evict_threshold=0.006, swap_margin=0.012, min_hold_steps=1)
+        self.pager = CartridgePager(
+            self.index, max_active=max_active, mount_threshold=0.060, evict_threshold=0.025,
+            swap_margin=0.015, min_hold_steps=1, secondary_ratio=0.72,
+        )
 
         print(f"[loom serve] Loading Qwen4 LoomCore: {core_dir.name} ...", flush=True)
         self.rt = LoomCoreRuntime(core_dir, load_l00_forge=True, verify_sha=verify_sha)
@@ -107,15 +110,11 @@ class LiveLoomBackend:
 
     def status(self) -> dict[str, Any]:
         return {
-            "mode": "live_mlx",
-            "arch": self.spec.arch,
-            "model_id": self.model_id,
+            "mode": "live_mlx", "arch": self.spec.arch, "model_id": self.model_id,
             "host": "native" if self.native else self.host_spec.key,
-            "auto_page": self.auto_page,
-            "max_active": self.pager.max_active,
+            "auto_page": self.auto_page, "max_active": self.pager.max_active,
             "pinned_base_glue": self.index.base_glue.domain_id if self.index.base_glue else None,
-            "active_cartridges": self._active_domains(),
-            "library_size": len(self.index.entries),
+            "active_cartridges": self._active_domains(), "library_size": len(self.index.entries),
             "memory_gb": round(self._mx.get_active_memory() / 1e9, 3),
             "peak_memory_gb": round(self._mx.get_peak_memory() / 1e9, 3),
             "recent_events": [serialize_page_event(e) for e in self.ctrl.events[-8:]],
@@ -123,10 +122,7 @@ class LiveLoomBackend:
 
     def list_cartridges(self) -> list[dict[str, Any]]:
         act = set(self._active_domains())
-        return [
-            {"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i])}
-            for i, e in enumerate(self.index.entries)
-        ]
+        return [{"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i])} for i, e in enumerate(self.index.entries)]
 
     def mount_domains(self, domains: Sequence[str]) -> dict[str, Any]:
         with self._lock:
@@ -238,7 +234,10 @@ class LiveQwen35Backend:
         self.budget_k = int(budget_k)
 
         self.index = _build_index_or_empty(cart_dirs, spec, base_glue_dir)
-        self.pager = CartridgePager(self.index, max_active=max_active, mount_threshold=0.020, evict_threshold=0.006, swap_margin=0.012, min_hold_steps=1)
+        self.pager = CartridgePager(
+            self.index, max_active=max_active, mount_threshold=0.060, evict_threshold=0.025,
+            swap_margin=0.015, min_hold_steps=1, secondary_ratio=0.72,
+        )
 
         print(f"[loom serve] Loading Qwen3.5-397B LoomCore: {core_dir.name} ...", flush=True)
         self.rt = Qwen35LoomRuntime(core_dir, routing_policy=spec.routing_policy)
@@ -288,10 +287,7 @@ class LiveQwen35Backend:
 
     def list_cartridges(self) -> list[dict[str, Any]]:
         act = set(self._active_domains())
-        return [
-            {"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i])}
-            for i, e in enumerate(self.index.entries)
-        ]
+        return [{"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i])} for i, e in enumerate(self.index.entries)]
 
     def mount_domains(self, domains: Sequence[str]) -> dict[str, Any]:
         with self._lock:

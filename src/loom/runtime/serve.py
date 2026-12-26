@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import argparse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 from typing import Any
@@ -34,8 +34,12 @@ __all__ = [
 ]
 
 
-def create_server(backend: Any, *, host: str = "127.0.0.1", port: int = 8790) -> ThreadingHTTPServer:
-    """Create a stdlib ThreadingHTTPServer exposing OpenAI-compatible + Loom Bay APIs."""
+class _ReuseHTTPServer(HTTPServer):
+    allow_reuse_address = True
+
+
+def create_server(backend: Any, *, host: str = "127.0.0.1", port: int = 8790) -> HTTPServer:
+    """Create a stdlib single-thread HTTPServer (keeps MLX Metal GPU stream on one OS thread)."""
 
     class _LoomHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -132,7 +136,7 @@ def create_server(backend: Any, *, host: str = "127.0.0.1", port: int = 8790) ->
             self.wfile.write(SSE_DONE)
             self.wfile.flush()
 
-    return ThreadingHTTPServer((host, int(port)), _LoomHandler)
+    return _ReuseHTTPServer((host, int(port)), _LoomHandler)
 
 
 def run_server_cli(args: argparse.Namespace) -> None:
@@ -177,7 +181,7 @@ def add_serve_subcommands(sub: argparse._SubParsersAction) -> None:
     p_sv.add_argument("--budget-k", type=int, default=1024, help="Dynamic expert budget per prompt when --donor-dir is set")
     p_sv.add_argument("--svd-rank", type=int, default=None, help="Optional SVD low-rank compression for 397B Plato's Key (e.g. 600)")
     p_sv.add_argument("--native", action="store_true", help="Run standalone LoomCore natively without a 1B host")
-    p_sv.add_argument("--max-active", type=int, default=3)
+    p_sv.add_argument("--max-active", type=int, default=2)
     p_sv.add_argument("--page-every", type=int, default=16)
     p_sv.add_argument("--bf16-host", action="store_true")
     p_sv.add_argument("--verify-sha", action="store_true")

@@ -241,6 +241,9 @@ def discover_loom_assets(
         root / "cartridges_L04_k512_q4",
         root / "cartridges_wow_L04_k512_q4",
     ]
+    for extra in sorted(root.glob("cartridges*_q4")):
+        if extra.is_dir() and extra not in search_dirs:
+            search_dirs.append(extra)
     found_carts: dict[str, tuple[Path, Path | None]] = {}
     all_discovered: list[dict[str, Any]] = []
     for sd in search_dirs:
