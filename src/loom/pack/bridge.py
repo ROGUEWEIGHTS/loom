@@ -221,3 +221,34 @@ def build_and_save_loomkey(
         per_bus_lam=lams,
         dtype=dtype,
     )
+
+
+def compress_key_svd(W: np.ndarray, rank: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Factor Plato's Key W (d_in, d_out) into low-rank (U_r, Vt_r) with exact energy accounting."""
+    w64 = np.asarray(W, dtype=np.float64)
+    d_in, d_out = w64.shape
+    r = max(1, min(int(rank), min(d_in, d_out)))
+    u, s, vt = np.linalg.svd(w64, full_matrices=False)
+    tot_e = float(np.sum(s ** 2)) + 1e-18
+    kept_e = float(np.sum(s[:r] ** 2))
+    u_r = (u[:, :r] * s[:r][None, :]).astype(np.float32)
+    vt_r = vt[:r, :].astype(np.float32)
+    raw_params = d_in * d_out
+    factored_params = r * (d_in + d_out)
+    meta = {
+        "rank": r,
+        "shape": [int(d_in), int(d_out)],
+        "energy_retained": round(kept_e / tot_e, 6),
+        "compression_ratio": round(raw_params / max(1, factored_params), 3),
+        "fp16_mb": round(factored_params * 2 / 1e6, 2),
+        "raw_fp16_mb": round(raw_params * 2 / 1e6, 2),
+    }
+    return u_r, vt_r, meta
+
+
+def project_plato_key_np(x: np.ndarray, W: np.ndarray | tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """Pure-NumPy linear or SVD-factored Plato's Key projection."""
+    if isinstance(W, tuple):
+        u_r, vt_r = W
+        return (x @ u_r) @ vt_r
+    return x @ W

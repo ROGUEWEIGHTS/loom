@@ -36,6 +36,7 @@ class SparseCartridgeMoeBlock(nn.Module):
         bits: int = 4,
         group_size: int = 64,
         mode: str = "affine",
+        routing_policy: str = "zero_masked",
     ):
         super().__init__()
         self.gate = gate
@@ -47,6 +48,7 @@ class SparseCartridgeMoeBlock(nn.Module):
         self.bits = int(bits)
         self.group_size = int(group_size)
         self.mode = str(mode)
+        self.routing_policy = str(routing_policy)
         self._const_shared_scale: mx.array | None = None
         self._telemetry_enabled: bool = False
         self._telemetry_buf: list[tuple[mx.array, mx.array]] = []
@@ -137,12 +139,18 @@ class SparseCartridgeMoeBlock(nn.Module):
         present = local >= 0
         safe_local = mx.where(present, local, mx.zeros_like(local))
         masked_scores = mx.where(present, scores, mx.zeros_like(scores))
+        if self.routing_policy == "renorm_if_hit":
+            kept = masked_scores.sum(axis=-1, keepdims=True)
+            masked_scores = mx.where(kept > 0, masked_scores / mx.maximum(kept, 1e-8), masked_scores)
 
         x_in = mx.expand_dims(x, (-2, -3))
         x_up = self._qmm(x_in, "up_proj", safe_local)
         x_gate = self._qmm(x_in, "gate_proj", safe_local)
         routed = self._qmm(nn.silu(x_gate) * x_up, "down_proj", safe_local).squeeze(-2)
-        return (routed * masked_scores[..., None].astype(routed.dtype)).sum(axis=-2) + shared_y
+        out = (routed * masked_scores[..., None].astype(routed.dtype)).sum(axis=-2)
+        if self.routing_policy == "kept_mass":
+            out = out * masked_scores.sum(axis=-1, keepdims=True).astype(out.dtype)
+        return out + shared_y
 
 
 def _open_cartridge_tensors(cd: Path) -> tuple[dict[str, mx.array] | None, Any | None]:

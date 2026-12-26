@@ -69,6 +69,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "scry_moe/graph.py",
             "scry_moe/communities.py",
             "scry_moe/discovery.py",
+            "scry_moe/sparse_graph.py",
             "pack/schema.py",
             "pack/bridge.py",
             "pack/delta.py",

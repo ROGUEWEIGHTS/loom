@@ -8,8 +8,10 @@ from loom.pack.bridge import (
     align_cross_tokenizer_passages,
     align_prompt_tokens_by_char,
     build_and_save_loomkey,
+    compress_key_svd,
     fit_per_bus_platos_key,
     fit_ridge_bridge,
+    project_plato_key_np,
     token_char_end_map,
 )
 from loom.pack.delta import (
@@ -47,6 +49,7 @@ __all__ = [
     "align_prompt_tokens_by_char",
     "analyze_cartridge_overlap",
     "build_and_save_loomkey",
+    "compress_key_svd",
     "compute_base_and_deltas",
     "convert_loomkey_fp16",
     "expert_map_to_pairs",
@@ -56,6 +59,7 @@ __all__ = [
     "merge_expert_maps",
     "normalize_expert_map",
     "pack_base_and_delta_cartridges",
+    "project_plato_key_np",
     "resolve_delta_dependencies",
     "save_loomkey",
     "sha256_bytes",
