@@ -221,6 +221,8 @@ class TestServeAndCli(unittest.TestCase):
         self.assertEqual(_repeating_tail_span("short text"), 0)
         phrase = "\nAnswer: turtle\nIn Finnish, what is it?"
         self.assertEqual(_repeating_tail_span(" prefix" + phrase + phrase), len(phrase))
+        clause = "This is a repeated explanation sentence that loops again."
+        self.assertEqual(_repeating_tail_span(clause + " Intervening Q&A bridge. " + clause), 48)
 
         class _LoopBackend:
             model_id = "loop-mock"

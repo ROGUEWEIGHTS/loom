@@ -34,15 +34,18 @@ __all__ = [
 ]
 
 
-def _repeating_tail_span(text: str, *, min_span: int = 24) -> int:
-    """Return repeated trailing span length (>= min_span) on greedy base-model echo loops, else 0."""
+def _repeating_tail_span(text: str, *, min_span: int = 24, repeat_window: int = 48) -> int:
+    """Return repeated trailing span length on greedy base-model echo loops, else 0."""
     n = len(text)
-    if n < 2 * min_span:
-        return 0
-    max_span = min(n // 2, 120)
-    for span in range(min_span, max_span + 1):
-        if text[-span:] == text[-2 * span : -span]:
-            return span
+    if n >= 2 * min_span:
+        max_span = min(n // 2, 320)
+        for span in range(min_span, max_span + 1):
+            if text[-span:] == text[-2 * span : -span]:
+                return span
+    if n >= 2 * repeat_window:
+        tail = text[-repeat_window:]
+        if text.rfind(tail, 0, n - repeat_window) != -1:
+            return repeat_window
     return 0
 
 
