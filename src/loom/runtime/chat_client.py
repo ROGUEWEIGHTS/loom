@@ -59,8 +59,15 @@ def run_chat_client(base_url: str = "http://127.0.0.1:8790", *, max_tokens: int 
             print(json.loads(urllib.request.urlopen(req).read()))
             continue
 
-        messages.append({"role": "user", "content": line})
-        payload = json.dumps({"model": "loom", "messages": messages, "stream": True, "max_tokens": max_tokens}).encode()
+        text = line.replace("\\n", "\n")
+        messages.append({"role": "user", "content": text})
+        payload = json.dumps({
+            "model": "loom",
+            "messages": messages,
+            "stream": True,
+            "max_tokens": max_tokens,
+            "stop": ["\n\n"],
+        }).encode()
         req = urllib.request.Request(
             f"{url}/v1/chat/completions",
             data=payload,

@@ -205,8 +205,9 @@ class CartridgeLibraryIndex:
         non_base = (~self.base_mask).astype(np.float32)
         self.spec_mat = self.full_mat * non_base[None, :]
         df = self.spec_mat.sum(axis=0)
-        idf = np.log((n_c + 1.0) / (df + 1.0)).astype(np.float32)
-        self.idf_weights = np.maximum(idf, 0.05) * non_base
+        # Squared IDF sharpens domain-unique experts (df=1..2) sharply above shared glue hubs (df>=5)
+        idf = (np.log((n_c + 1.0) / (df + 1.0)) ** 2).astype(np.float32)
+        self.idf_weights = np.maximum(idf, 0.01) * non_base
         self.spec_idf_mat = self.spec_mat * self.idf_weights[None, :]
         self.distinctive_counts = self.spec_mat.sum(axis=1).astype(np.int32)
 

@@ -171,18 +171,21 @@ class AutoPagingController:
         token_step: int = 0,
         is_prefill: bool = False,
         apply_mount: bool = True,
+        force_mount: bool = False,
     ) -> PageEvent:
         mass = self.drain_flat_mass()
         dec = self.pager.observe(mass, is_prefill=is_prefill)
-        mount_ms = self._apply_mount(dec.active_paths) if (apply_mount and dec.changed) else 0.0
+        need_mount = apply_mount and (dec.changed or force_mount)
+        mount_ms = self._apply_mount(dec.active_paths) if need_mount else 0.0
         ev = PageEvent(token_step=int(token_step), decision=dec, mount_ms=mount_ms, is_prefill=bool(is_prefill))
         self.events.append(ev)
         return ev
 
     def ensure_base_mounted(self) -> float:
+        """Mount pinned Base-Glue alone (or unmount all specialists if no Base-Glue) for unbiased probing."""
         bg = self.pager.index.base_glue
         if bg is None or bg.path is None:
-            return 0.0
+            return self._apply_mount(())
         return self._apply_mount((bg.path,))
 
 
@@ -237,9 +240,19 @@ class AutoPagingStreamer:
             s012 = st._project_s012(xh[mx.array(idx, dtype=mx.int32)])[None, :, :]
             h_in = mx.concatenate([s012, s3.astype(mx.bfloat16)], axis=-1)
 
+            # Probe prefill on neutral Base-Glue/bare OS (cures sticky previous-turn specialist feedback)
+            cleared_for_probe = bool(self.ctrl.pager.active_domains)
+            if cleared_for_probe:
+                self.ctrl.ensure_base_mounted()
+
             logits = rt.forward_from_cut(st.cut_layer, h_in, cache=loom_cache, offset=0)
-            ev0 = self.ctrl.step_from_telemetry(token_step=0, is_prefill=True, apply_mount=True)
-            if ev0.decision.changed:
+            ev0 = self.ctrl.step_from_telemetry(
+                token_step=0,
+                is_prefill=True,
+                apply_mount=True,
+                force_mount=cleared_for_probe and bool(self.ctrl.pager.index.entries),
+            )
+            if ev0.decision.changed or (cleared_for_probe and bool(ev0.decision.active_domains)):
                 n_swaps += 1
                 total_mount_ms += ev0.mount_ms
                 if on_page is not None:

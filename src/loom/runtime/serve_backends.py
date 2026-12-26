@@ -84,7 +84,7 @@ class LiveLoomBackend:
 
         self.index = _build_index_or_empty(cart_dirs, spec, base_glue_dir)
         self.pager = CartridgePager(
-            self.index, max_active=max_active, mount_threshold=0.060, evict_threshold=0.025,
+            self.index, max_active=max_active, idf_alpha=0.90, mount_threshold=0.060, evict_threshold=0.025,
             swap_margin=0.015, min_hold_steps=1, secondary_ratio=0.72,
         )
 
@@ -235,7 +235,7 @@ class LiveQwen35Backend:
 
         self.index = _build_index_or_empty(cart_dirs, spec, base_glue_dir)
         self.pager = CartridgePager(
-            self.index, max_active=max_active, mount_threshold=0.060, evict_threshold=0.025,
+            self.index, max_active=max_active, idf_alpha=0.90, mount_threshold=0.060, evict_threshold=0.025,
             swap_margin=0.015, min_hold_steps=1, secondary_ratio=0.72,
         )
 

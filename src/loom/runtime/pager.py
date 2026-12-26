@@ -133,14 +133,10 @@ class CartridgePager:
         by_dom = {c.domain_id: c for c in cands}
         top_score = cands[0].combined_score if cands else 0.0
 
-        # On a fresh prompt prefill, drop stale prior-turn domains that are weak on the new turn
+        # On a fresh prompt prefill, select cleanly from #1 down (never let a prior-turn #2 block the new #1!)
         if is_prefill and self.secondary_ratio > 0.0:
-            self._active = [
-                d for d in self._active
-                if by_dom[d].marginal_kept_mass >= self.mount_threshold
-                and by_dom[d].combined_score >= self.secondary_ratio * top_score
-            ]
-            self._mounted_at = {d: self._mounted_at.get(d, self._step) for d in self._active}
+            self._active = []
+            self._mounted_at = {}
 
         kept: list[str] = []
         for dom in self._active:
