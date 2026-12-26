@@ -31,6 +31,7 @@ mlx = [
     "mlx-lm>=0.26",
     "transformers>=4.53",
     "safetensors>=0.4",
+    "tiktoken>=0.7",
 ]
 dev = [
     "pytest>=8.0",

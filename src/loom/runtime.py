@@ -29,10 +29,51 @@ def _apply_optional_qwen4_patch() -> None:
         pass
 
 
+_QWEN4_PAT_STR = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)"
+    r"|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+"
+    r"|\p{N}"
+    r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+
+
+class _TiktokenCoreTokenizer:
+    """Zero-remote-code tiktoken wrapper matching Qwen4Tokenizer exact IDs without xgrammar."""
+
+    def __init__(self, core_dir: Path) -> None:
+        import tiktoken
+        from tiktoken.load import load_tiktoken_bpe
+
+        cfg = json.loads((core_dir / "tokenizer_config.json").read_text(encoding="utf-8"))
+        ranks = load_tiktoken_bpe(str(core_dir / "tiktoken.model"))
+        special = {v["content"]: int(k) for k, v in cfg.get("added_tokens_decoder", {}).items()}
+        self._enc = tiktoken.Encoding(name="qwen4", pat_str=_QWEN4_PAT_STR, mergeable_ranks=ranks, special_tokens=special)
+        eos_tok = cfg.get("eos_token", "<|im_end|>")
+        if isinstance(eos_tok, dict):
+            eos_tok = eos_tok.get("content", "<|im_end|>")
+        self.eos_token_id: int | None = special.get(str(eos_tok))
+        self.vocab_size: int = self._enc.n_vocab
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+        del add_special_tokens
+        return self._enc.encode(text, disallowed_special=())
+
+    def decode(self, token_ids: Sequence[int], skip_special_tokens: bool = False) -> str:
+        ids = [int(t) for t in token_ids]
+        if skip_special_tokens:
+            ids = [t for t in ids if t not in self._enc.special_tokens_set]
+        return self._enc.decode(ids, errors="replace")
+
+
 def _load_tokenizer(core_dir: Path):
+    if (core_dir / "tiktoken.model").is_file() and (core_dir / "tokenizer_config.json").is_file():
+        return _TiktokenCoreTokenizer(core_dir)
     from transformers import AutoTokenizer
 
-    return AutoTokenizer.from_pretrained(str(core_dir), trust_remote_code=True)
+    return AutoTokenizer.from_pretrained(str(core_dir))
 
 
 class LoomCoreRuntime:

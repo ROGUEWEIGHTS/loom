@@ -120,10 +120,11 @@ def main() -> None:
     from huggingface_hub import HfApi
 
     api = HfApi()
+    upload_fn = getattr(api, "upload_large_folder", api.upload_folder)
     for repo_id, folder in plan:
         print(f"\n[Push] Creating/uploading {repo_id} ({_dir_gb(folder):.3f} GB)...", flush=True)
         api.create_repo(repo_id=repo_id, repo_type="model", exist_ok=True)
-        api.upload_large_folder(repo_id=repo_id, folder_path=str(folder), repo_type="model")
+        upload_fn(repo_id=repo_id, folder_path=str(folder), repo_type="model")
         print(f"[OK] Uploaded https://huggingface.co/{repo_id}", flush=True)
 
 
