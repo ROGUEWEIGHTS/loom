@@ -63,6 +63,7 @@ def make_sparse_qwen35_moe(
     """Create a 0-byte-unmounted `SparseQwen35Moe` MLX module with lazy router telemetry."""
     import mlx.core as mx
     import mlx.nn as nn
+    from loom.runtime.sparse_moe import apply_routing_policy_mx
 
     class SparseQwen35Moe(nn.Module):
         def __init__(self) -> None:
@@ -76,6 +77,7 @@ def make_sparse_qwen35_moe(
             self.bits = int(bits)
             self.group_size = int(group_size)
             self.routing_policy = str(routing_policy)
+            self.shrinkage_lam, self.shrinkage_max_gain = 0.06, 2.5
             self._lut: mx.array | None = None
             self._projs: dict[str, tuple[mx.array, mx.array, mx.array | None]] | None = None
             self._dyn_lut: mx.array | None = None
@@ -157,10 +159,7 @@ def make_sparse_qwen35_moe(
                 r_d, k_d = self._eval_bank(x_in, self._dyn_projs, d_loc, d_hit, scores)
                 routed = r_d if routed is None else (routed + r_d)
                 kept = k_d if kept is None else (kept + k_d)
-            if self.routing_policy == "renorm_if_hit":
-                routed = mx.where(kept > 0, routed / mx.maximum(kept, 1e-8).astype(routed.dtype), routed)
-            elif self.routing_policy == "kept_mass":
-                routed = routed * kept.astype(routed.dtype)
+            routed = apply_routing_policy_mx(routed, kept, self.routing_policy, shrinkage_lam=self.shrinkage_lam, shrinkage_max_gain=self.shrinkage_max_gain)
             return routed + shared_y
 
     return SparseQwen35Moe()

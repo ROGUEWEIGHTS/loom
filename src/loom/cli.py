@@ -261,6 +261,10 @@ def build_parser() -> argparse.ArgumentParser:
     pm.add_argument("--glue-quota", type=int, default=0)
     pm.set_defaults(func=_cmd_discover_manifold)
 
+    from loom.scry_moe.subcone_cli import add_wavefront_subcommands
+
+    add_wavefront_subcommands(dsub)
+
     p = sub.add_parser("pack-cart", help="Direct Q4 safetensors .loomcart/ slicer (or --fast-pread pure-CPU os.pread)")
     p.add_argument("--donor-dir", type=Path, required=True)
     p.add_argument("--manifest", type=Path, required=True)

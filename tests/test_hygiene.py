@@ -75,6 +75,8 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "scry_moe/discovery.py",
             "scry_moe/sparse_graph.py",
             "scry_moe/cartridge_algebra.py",
+            "scry_moe/wavefront_math.py",
+            "scry_moe/subcone_cli.py",
             "pack/schema.py",
             "pack/bridge.py",
             "pack/delta.py",

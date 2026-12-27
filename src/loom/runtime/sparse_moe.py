@@ -21,6 +21,27 @@ def _to_mx_quant(arr: np.ndarray, attr: str) -> mx.array:
     return mx.array(arr)
 
 
+def apply_routing_policy_mx(
+    routed: mx.array,
+    kept: mx.array,
+    routing_policy: str,
+    *,
+    shrinkage_lam: float = 0.06,
+    shrinkage_max_gain: float = 2.5,
+) -> mx.array:
+    """Apply cross-donor MoE routing policy (`zero_masked`, `renorm_if_hit`, `kept_mass`, `shrinkage_renorm`)."""
+    if routing_policy == "renorm_if_hit":
+        return mx.where(kept > 0, routed / mx.maximum(kept, 1e-8).astype(routed.dtype), routed)
+    if routing_policy == "kept_mass":
+        return routed * kept.astype(routed.dtype)
+    if routing_policy == "shrinkage_renorm":
+        kf = kept.astype(mx.float32)
+        lam = max(float(shrinkage_lam), 1e-9)
+        mult = mx.minimum((1.0 + lam) * kf / (kf * kf + lam), mx.array(float(shrinkage_max_gain), dtype=mx.float32))
+        return routed * mult.astype(routed.dtype)
+    return routed
+
+
 class SparseCartridgeMoeBlock(nn.Module):
     """Drop-in MoE block storing ONLY mounted cartridge experts (0 bytes empty) with zero_masked gating."""
 
@@ -37,6 +58,8 @@ class SparseCartridgeMoeBlock(nn.Module):
         group_size: int = 64,
         mode: str = "affine",
         routing_policy: str = "zero_masked",
+        shrinkage_lam: float = 0.06,
+        shrinkage_max_gain: float = 2.5,
     ):
         super().__init__()
         self.gate = gate
@@ -49,6 +72,8 @@ class SparseCartridgeMoeBlock(nn.Module):
         self.group_size = int(group_size)
         self.mode = str(mode)
         self.routing_policy = str(routing_policy)
+        self.shrinkage_lam = float(shrinkage_lam)
+        self.shrinkage_max_gain = float(shrinkage_max_gain)
         self._const_shared_scale: mx.array | None = None
         self._telemetry_enabled: bool = False
         self._telemetry_buf: list[tuple[mx.array, mx.array]] = []
@@ -149,9 +174,7 @@ class SparseCartridgeMoeBlock(nn.Module):
         present = local >= 0
         safe_local = mx.where(present, local, mx.zeros_like(local))
         masked_scores = mx.where(present, scores, mx.zeros_like(scores))
-        if self.routing_policy == "renorm_if_hit":
-            kept = masked_scores.sum(axis=-1, keepdims=True)
-            masked_scores = mx.where(kept > 0, masked_scores / mx.maximum(kept, 1e-8), masked_scores)
+        kept = masked_scores.sum(axis=-1, keepdims=True)
         if self._expert_scales is not None:
             masked_scores = masked_scores * self._expert_scales[safe_local].astype(masked_scores.dtype)
 
@@ -160,8 +183,10 @@ class SparseCartridgeMoeBlock(nn.Module):
         x_gate = self._qmm(x_in, "gate_proj", safe_local)
         routed = self._qmm(nn.silu(x_gate) * x_up, "down_proj", safe_local).squeeze(-2)
         out = (routed * masked_scores[..., None].astype(routed.dtype)).sum(axis=-2)
-        if self.routing_policy == "kept_mass":
-            out = out * masked_scores.sum(axis=-1, keepdims=True).astype(out.dtype)
+        out = apply_routing_policy_mx(
+            out, kept, self.routing_policy,
+            shrinkage_lam=self.shrinkage_lam, shrinkage_max_gain=self.shrinkage_max_gain,
+        )
         return out + shared_y
 
 

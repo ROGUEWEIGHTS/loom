@@ -51,6 +51,14 @@ from loom.scry_moe.sparse_graph import (
     remove_layer_dc_fast,
     score_dc_static_glue,
 )
+from loom.scry_moe.wavefront_math import (
+    quiver_conduit_bonus,
+    recommend_extraction_tier,
+    select_adaptive_mass_experts,
+    select_layer_kept_mass_floor,
+    shard_wide_pool_by_subcones,
+    shrinkage_renorm_scale,
+)
 
 __all__ = [
     "auto_label_communities_from_wu",
@@ -80,6 +88,8 @@ __all__ = [
     "project_orthogonal_complement_wdown",
     "propagate_scry_circuit_scores",
     "propagate_sparse_scry",
+    "quiver_conduit_bonus",
+    "recommend_extraction_tier",
     "remove_layer_dc_directions",
     "remove_layer_dc_fast",
     "score_dc_static_glue",
@@ -87,7 +97,11 @@ __all__ = [
     "roc_auc_pure",
     "score_domain_vocab_anchors",
     "score_unstructured_router_only_baseline",
+    "select_adaptive_mass_experts",
     "select_budgeted_experts",
+    "select_layer_kept_mass_floor",
+    "shard_wide_pool_by_subcones",
+    "shrinkage_renorm_scale",
     "spectral_erank",
     "weighted_subspace_cosine",
 ]

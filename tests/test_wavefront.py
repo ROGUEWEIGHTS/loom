@@ -1,0 +1,163 @@
+# Depends on: __future__, json, pathlib, tempfile, unittest, numpy, loom.cli, loom.pack.schema, loom.scry_moe.{wavefront,wavefront_math}.
+# Provides: Pure-CPU unit tests for Wavefront Cascade scry, Quiver Conduits, Bounded Shrinkage-Renorm, 4-Tier Recommendation, Sub-Cone Sharding, Schema v1.0, and CLI parser wiring.
+"""Pure-CPU unit tests for Universal Knowledge Extraction modules in rogueweights/loom."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+
+from loom.cli import build_parser
+from loom.pack.schema import VALID_DISCOVERY_MECHANISMS, VALID_ROUTING_POLICIES, validate_discovery_mechanism
+from loom.scry_moe.subcone_cli import shard_manifests_by_subcones
+from loom.scry_moe.wavefront_math import (
+    quiver_conduit_bonus,
+    recommend_extraction_tier,
+    select_adaptive_mass_experts,
+    select_layer_kept_mass_floor,
+    shard_wide_pool_by_subcones,
+    shrinkage_renorm_scale,
+)
+
+
+class TestWavefrontUniversalExtraction(unittest.TestCase):
+    def test_schema_accepts_wavefront_and_shrinkage_renorm(self) -> None:
+        self.assertIn("wavefront_scry_3d", VALID_DISCOVERY_MECHANISMS)
+        self.assertIn("shrinkage_renorm", VALID_ROUTING_POLICIES)
+        mech = validate_discovery_mechanism(
+            {"discovery_mechanism": "wavefront_scry_3d", "pruning": {"discovery_mechanism": "wavefront_scry_3d"}}
+        )
+        self.assertEqual(mech, "wavefront_scry_3d")
+
+    def test_layer_kept_mass_floor_and_adaptive_starvation(self) -> None:
+        picked = select_layer_kept_mass_floor(
+            np.array([10.0, 9.0, 8.0, 1.0, 0.5, 0.1]),
+            np.array([0.4, 0.3, 0.2, 0.05, 0.03, 0.02]),
+            target_mass=0.85, min_k=2, max_k=6,
+        )
+        self.assertEqual(picked, [0, 1, 2])
+
+        scores = np.ones((4, 16), dtype=np.float64)
+        pm = np.zeros((4, 16), dtype=np.float64)
+        pm[0, 0] = 0.99
+        pm[1, :2] = 0.49
+        pm[2, :4] = 0.24
+        pm[3, :8] = 0.12
+        scores[0, 0] = scores[1, :2] = scores[2, :4] = scores[3, :8] = 5.0
+        emap = select_adaptive_mass_experts(scores, pm, layer_offset=4, k_total=16, min_per_layer=1, mass_boost=1.0)
+        self.assertEqual(sum(len(v) for v in emap.values()), 16)
+        self.assertGreater(len(emap[7]), len(emap[4]))
+
+        # Late-window cut drops layers < layer_start_cut completely
+        emap_late = select_adaptive_mass_experts(scores, pm, layer_offset=4, k_total=10, min_per_layer=1, layer_start_cut=6)
+        self.assertEqual(sorted(emap_late.keys()), [6, 7])
+        self.assertEqual(sum(len(v) for v in emap_late.values()), 10)
+
+    def test_shrinkage_renorm_boundary_laws(self) -> None:
+        vals = shrinkage_renorm_scale(np.array([0.0, 0.01, 0.35, 0.50, 1.0]), lam=0.06, max_gain=2.5)
+        self.assertAlmostEqual(float(vals[0]), 0.0, places=12)
+        self.assertLess(float(vals[1]), 0.25)
+        self.assertGreater(float(vals[2]), 1.6)
+        self.assertLessEqual(float(np.max(vals)), 2.5)
+        self.assertAlmostEqual(float(vals[4]), 1.0, places=12)
+
+    def test_quiver_conduit_exact_od_invariance(self) -> None:
+        rng = np.random.default_rng(123)
+        n_l, n_e, d, r = 3, 8, 32, 4
+        u_out = rng.standard_normal((n_l, n_e, d, r))
+        u_in = rng.standard_normal((n_l, n_e, d, r))
+        s_out = np.abs(rng.standard_normal((n_l, n_e, r))) + 0.5
+        s_in = np.abs(rng.standard_normal((n_l, n_e, r))) + 0.5
+        seed = rng.standard_normal((n_l, n_e))
+        b1 = quiver_conduit_bonus(u_out, s_out, u_in, s_in, seed, top_m=4, rank_use=4)
+
+        q, _ = np.linalg.qr(rng.standard_normal((d, d)))
+        b2 = quiver_conduit_bonus(
+            np.einsum("ij,lejk->leik", q, u_out), s_out,
+            np.einsum("ij,lejk->leik", q, u_in), s_in,
+            seed, top_m=4, rank_use=4,
+        )
+        np.testing.assert_allclose(b1, b2, atol=1e-10)
+
+    def test_subcone_sharding_and_manifest_pipeline(self) -> None:
+        rng = np.random.default_rng(7)
+        n_l, n_e, d = 4, 20, 48
+        r_unit = np.zeros((n_l, n_e, d), dtype=np.float64)
+        for l in range(n_l):
+            dc, c1, c2 = rng.standard_normal(d), rng.standard_normal(d), rng.standard_normal(d)
+            c2 -= (np.dot(c2, c1) / np.dot(c1, c1)) * c1
+            for e in range(10):
+                v = dc + 0.8 * c1 + 0.1 * rng.standard_normal(d)
+                r_unit[l, e] = v / np.linalg.norm(v)
+            for e in range(10, 20):
+                v = dc + 0.8 * c2 + 0.1 * rng.standard_normal(d)
+                r_unit[l, e] = v / np.linalg.norm(v)
+
+        a_rw = np.zeros((n_l * n_e, n_l * n_e), dtype=np.float32)
+        for l1 in range(n_l):
+            for l2 in range(l1 + 1, n_l):
+                a_rw[l1 * n_e : l1 * n_e + 10, l2 * n_e : l2 * n_e + 10] = 0.2
+                a_rw[l1 * n_e + 10 : l1 * n_e + 20, l2 * n_e + 10 : l2 * n_e + 20] = 0.2
+
+        shards = shard_wide_pool_by_subcones({l: list(range(n_e)) for l in range(n_l)}, r_unit, layer_offset=0, n_shards=2, a_rw_dc=a_rw)
+        self.assertEqual(len(shards), 2)
+        s0 = set(shards[0].get(0, []))
+        purity = max(len(s0 & set(range(10))), len(s0 & set(range(10, 20)))) / max(len(s0), 1)
+        self.assertGreaterEqual(purity, 0.9)
+
+        with tempfile.TemporaryDirectory() as td:
+            tpath = Path(td)
+            atlas_p = tpath / "atlas.npz"
+            graph_p = tpath / "graph.npz"
+            np.savez(atlas_p, r_unit=r_unit.astype(np.float32), layer_indices=np.arange(n_l, dtype=np.int32))
+            np.savez(graph_p, a_rw_dc=a_rw, a_cf_dc=a_rw)
+            m1, m2 = tpath / "m1.json", tpath / "m2.json"
+            m1.write_text(json.dumps({"expert_map": {str(l): list(range(10)) for l in range(n_l)}}))
+            m2.write_text(json.dumps({"expert_map": {str(l): list(range(10, 20)) for l in range(n_l)}}))
+            rep = shard_manifests_by_subcones(
+                atlas_path=atlas_p, manifests=[m1, m2], out_dir=tpath / "out",
+                n_shards=2, dc_graph_path=graph_p, shared_hub_min_freq=3,
+            )
+            self.assertEqual(rep["wide_pool_unique"], n_l * n_e)
+            self.assertEqual(len(rep["shards"]), 2)
+            self.assertTrue((tpath / "out" / "subcone_shard_00.manifest.json").is_file())
+
+    def test_recommend_extraction_tier_four_regimes(self) -> None:
+        # Tier 4: Hourglass spray (early wide >> late, total_k > 4 * budget)
+        pm4 = np.full((12, 128), 1e-6)
+        pm4[:4, :90] = 1.0 / 90
+        pm4[4:, :40] = 1.0 / 40
+        r4 = recommend_extraction_tier(pm4, layer_offset=4, target_mass=0.80, static_k_budget=100)
+        self.assertEqual(r4["recommended_tier"], "tier4_exact_dynamic_100pct")
+        self.assertEqual(r4["recommended_routing_policy"], "shrinkage_renorm")
+
+        # Tier 1: Tight narrow lookup
+        pm1 = np.full((12, 128), 1e-6)
+        pm1[:, :4] = 0.25
+        r1 = recommend_extraction_tier(pm1, layer_offset=4, target_mass=0.80, static_k_budget=512)
+        self.assertEqual(r1["recommended_tier"], "tier1_late_window")
+
+    def test_cli_wavefront_and_subcone_parsers(self) -> None:
+        ap = build_parser()
+        a1 = ap.parse_args([
+            "discover", "wavefront", "--atlas", "a.npz", "--core", "core",
+            "--donor-dir", "donor", "--text-dir", "txt", "--out-manifest", "out.json",
+            "--domain-id", "demo", "--layer-start-cut", "12",
+        ])
+        self.assertEqual(a1.discover_cmd, "wavefront")
+        self.assertEqual(a1.layer_start_cut, 12)
+
+        a2 = ap.parse_args([
+            "discover", "shard-subcones", "--atlas", "a.npz",
+            "--manifests", "m1.json", "m2.json", "--out-dir", "shards", "--n-shards", "4",
+        ])
+        self.assertEqual(a2.discover_cmd, "shard-subcones")
+        self.assertEqual(a2.n_shards, 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
