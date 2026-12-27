@@ -94,8 +94,9 @@ class Dory2CoProcessorStreamer:
     def stream_turn(
         self,
         chat_prompt: str,
-        user_query: str,
+        plain_prompt: str,
         *,
+        focus_query: str = "",
         max_tokens: int = 512,
         stop_strings: Sequence[str] = ("<|im_end|>", "<|eot_id|>", "</s>"),
         auto_page: bool = True,
@@ -115,10 +116,16 @@ class Dory2CoProcessorStreamer:
             h_pn0, _ = self.dory_m.forward_post_norm(mx.array([chat_ids], dtype=mx.int32), cache=d_cache, capture_taps=False)
             h_pn_last = h_pn0[:, -1:, :]
 
-            plain_p = f"{user_query}\nAnswer:\n"
+            plain_p = plain_prompt
             p_ids = list(self.tok.encode(plain_p, add_special_tokens=False))
             p_cache = self.dory_m.make_cache()
             q_ids = list(self.rt_base.tokenizer.encode(plain_p, add_special_tokens=False))
+            u_end = max(1, len(q_ids) - 2)
+            u_start = 0
+            if focus_query:
+                fq_ids = list(self.rt_base.tokenizer.encode(focus_query, add_special_tokens=False))
+                if fq_ids:
+                    u_start = max(0, u_end - len(fq_ids) - 1)
             b_cache = self.rt_base.make_cache()
             c_cache: list[Any] | None = None
             p_taps: Any = None
@@ -133,8 +140,7 @@ class Dory2CoProcessorStreamer:
                 if auto_page:
                     self.ctrl_base.enable_telemetry(True)
                     mix_b0 = self._step_qwen(self.rt_base, q_ids, s012_0, b_cache, offset=0)
-                    u_end = max(1, len(q_ids) - 2)
-                    mass = _drain_focused_mass(self.ctrl_base, 0, u_end)
+                    mass = _drain_focused_mass(self.ctrl_base, u_start, u_end)
                     self.ctrl_base.enable_telemetry(False)
                     dec = self.ctrl_base.pager.observe(mass, is_prefill=True)
                     mount_ms = self._ensure_cart_mounted(dec.active_paths) if dec.active_paths else 0.0
@@ -302,7 +308,7 @@ class LiveDory2CoProcessorBackend:
                 self.pager.max_active = max(1, int(max_active))
             return {"auto_page": self.auto_page, "max_active": self.pager.max_active, "active_cartridges": self._active_domains()}
 
-    def _format_chat(self, messages: Sequence[dict[str, str]]) -> tuple[str, str]:
+    def _format_chat(self, messages: Sequence[dict[str, str]]) -> tuple[str, str, str]:
         tok = self.coproc.tok
         last_u = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         try:
@@ -311,10 +317,15 @@ class LiveDory2CoProcessorBackend:
             p = str(tok.apply_chat_template(list(messages), tokenize=False, add_generation_prompt=True))
         if p.endswith("</think>"):
             p += "\n\n"
-        return p, last_u
+        if len(messages) <= 1:
+            plain_p = f"{last_u}\nAnswer:\n"
+        else:
+            hist = [f"{'User' if m.get('role') == 'user' else 'Assistant'}: {m.get('content', '').strip()}" for m in messages[-5:-1]]
+            plain_p = "\n".join(hist) + f"\nUser: {last_u}\nAnswer:\n"
+        return p, plain_p, last_u
 
     def stream_chat(self, req: ChatRequest) -> tuple[Iterator[str], dict[str, Any]]:
-        prompt, last_u = self._format_chat(req.messages)
+        prompt, plain_p, last_u = self._format_chat(req.messages)
         meta: dict[str, Any] = {
             "active_cartridges": [], "page_events": [],
             "prompt_tokens": len(self.coproc.tok.encode(prompt, add_special_tokens=False)),
@@ -340,7 +351,7 @@ class LiveDory2CoProcessorBackend:
 
                 try:
                     for _tok, piece in self.coproc.stream_turn(
-                        prompt, last_u, max_tokens=req.max_tokens, stop_strings=stops,
+                        prompt, plain_p, focus_query=last_u, max_tokens=req.max_tokens, stop_strings=stops,
                         auto_page=use_auto, manual_paths=manual_paths, on_page=_on_page, stats_out=stats,
                     ):
                         yield piece
