@@ -158,10 +158,11 @@ class LoomCoreRuntime:
         auto_routing_policy: bool = True,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
-        self.unmount(keep_l00_forge=keep_l00_forge)
         if not cart_dirs:
+            self.unmount(keep_l00_forge=keep_l00_forge)
             return {"mount_ms": 0.0, **self.mounted_meta}
         merged_ids, merged_projs, meta = load_and_merge_cartridges(cart_dirs, use_control_map=use_control_map)
+        self.unmount(keep_l00_forge=keep_l00_forge)
         eq = meta.get("expert_quantization") or self.expert_quant
         eff_policy = str(meta.get("routing_policy", self._default_routing_policy)) if auto_routing_policy else self._default_routing_policy
         for li, eids in merged_ids.items():

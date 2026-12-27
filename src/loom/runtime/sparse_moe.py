@@ -1,4 +1,4 @@
-# Depends on: __future__, json, pathlib, typing, numpy, mlx.core, mlx.nn, loom.pack.delta.
+# Depends on: __future__, json, pathlib, typing, numpy, mlx.core, mlx.nn, loom.pack.{delta,schema}, loom.scry_moe.wavefront_math.
 # Provides: Pure-MLX SparseCartridgeMoeBlock (0 bytes unmounted, bit-exact zero_masked mx.gather_qmm) and associative multi-cartridge union merger with exact delta_of / base_expert_map resolution.
 """Sparse zero_masked MoE Cartridge Slot and associative union weight merger for Loom."""
 
@@ -13,6 +13,7 @@ import mlx.nn as nn
 import numpy as np
 
 from loom.pack.delta import resolve_delta_dependencies
+from loom.pack.schema import validate_discovery_mechanism
 from loom.scry_moe.wavefront_math import resolve_mount_routing_policy
 
 
@@ -234,12 +235,13 @@ def load_and_merge_cartridges(
     *,
     use_control_map: bool = False,
 ) -> tuple[dict[int, list[int]], dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]], dict[str, Any]]:
-    """Load one or more .loomcart/ packages (.safetensors or .npz) and merge by exact expert union."""
-    resolved_plan, resolved_bases = (
-        ([(Path(c), None) for c in cart_dirs], [])
-        if use_control_map
-        else resolve_delta_dependencies(cart_dirs)
-    )
+    """Load one or more .loomcart/ packages (.safetensors or .npz) and merge by exact expert union.
+
+    When `use_control_map=True`, asserts that every loaded cartridge is a physical `random_ctrl`
+    package (packed with `loom pack-cart --control`) and refuses to mount specialist weights under
+    control IDs.
+    """
+    resolved_plan, resolved_bases = resolve_delta_dependencies(cart_dirs)
     by_layer_experts: dict[int, dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]]] = {}
     sum_k = 0
     cart_names: list[str] = []
@@ -253,6 +255,12 @@ def load_and_merge_cartridges(
         loaded_manifests.append(m)
         if not m.get("weights_included", False):
             raise ValueError(f"Cartridge {cd} has weights_included=False")
+        mech = validate_discovery_mechanism(m)
+        if use_control_map and mech != "random_ctrl":
+            raise ValueError(
+                f"--control requires a physical random_ctrl cartridge packed with `loom pack-cart --control`; "
+                f"got {cd.name!r} (discovery_mechanism={mech!r})"
+            )
         cur_q = m.get("expert_quantization")
         if cur_q is not None:
             cur_q = {"bits": int(cur_q["bits"]), "group_size": int(cur_q["group_size"]), "mode": str(cur_q.get("mode", "affine"))}
@@ -261,9 +269,9 @@ def load_and_merge_cartridges(
             elif q_spec != cur_q:
                 raise ValueError(f"Cannot union-stack mixed quantization {q_spec} vs {cur_q} ({cd.name})")
 
-        emap: dict[str, list[int]] = m["control_map"] if use_control_map else m["expert_map"]
+        emap: dict[str, list[int]] = m["expert_map"]
         cart_names.append(cd.name)
-        mechanisms.append("random_ctrl" if use_control_map else str(m.get("discovery_mechanism", "unlabeled")))
+        mechanisms.append(mech)
         sf_dict, npz_obj = _open_cartridge_tensors(cd)
         try:
             for l_str, eids in emap.items():

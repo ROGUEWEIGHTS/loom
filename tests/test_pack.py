@@ -268,6 +268,20 @@ class TestPackSchemaBridgeDelta(unittest.TestCase):
             _, a16 = load_loomkey(k16)
             np.testing.assert_allclose(a16["W_key"], a32["W_key"], rtol=2e-3, atol=1e-7)
 
+    def test_control_mount_requires_physical_random_ctrl_cartridge(self):
+        try:
+            from loom.runtime.sparse_moe import load_and_merge_cartridges
+        except ImportError:
+            self.skipTest("MLX not installed (pure-CPU environment)")
+        with tempfile.TemporaryDirectory() as td:
+            spec = _mk_synthetic_cart(Path(td), "spec.loomcart", "welsh", {4: [1, 2]}, mechanism="wavefront_scry_3d", control_map={4: [9, 10]})
+            ctrl = _mk_synthetic_cart(Path(td), "ctrl.loomcart", "welsh", {4: [9, 10]}, mechanism="random_ctrl")
+            with self.assertRaises(ValueError):
+                load_and_merge_cartridges([spec], use_control_map=True)
+            merged_ids, _, meta = load_and_merge_cartridges([ctrl], use_control_map=True)
+            self.assertEqual(merged_ids, {4: [9, 10]})
+            self.assertEqual(meta["mechanisms"], ["random_ctrl"])
+
 
 if __name__ == "__main__":
     unittest.main()
