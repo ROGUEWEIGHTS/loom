@@ -14,6 +14,7 @@ import numpy as np
 from loom.runtime.arch import CoreArchSpec
 from loom.runtime.auto_pager import AutoPagingController, PageEvent
 from loom.runtime.catalog import HOST_SPECS
+from loom.runtime.compat import assess_combo
 from loom.runtime.pager import CartridgeLibraryIndex, CartridgePager
 from loom.runtime.server_protocol import ChatRequest, format_chat_prompt, serialize_page_event
 
@@ -314,7 +315,11 @@ class LiveCoProcessorBackend:
 
     def list_cartridges(self) -> list[dict[str, Any]]:
         act = set(self._active_domains())
-        return [{"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i])} for i, e in enumerate(self.index.entries)]
+        return [{
+            "domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism,
+            "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i]),
+            "host_compatibility": assess_combo(self.host_spec.key, self.spec.arch, "coprocessor", e.domain_id)["tier"],
+        } for i, e in enumerate(self.index.entries)]
 
     def mount_domains(self, domains: Sequence[str]) -> dict[str, Any]:
         with self._lock:

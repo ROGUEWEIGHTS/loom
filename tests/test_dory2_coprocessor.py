@@ -45,6 +45,21 @@ class TestDory2CoProcessorMath(unittest.TestCase):
         self.assertEqual(incremental_prefix_diff([1, 2, 3], [1, 2, 99]), ("resync", 0))
         self.assertEqual(incremental_prefix_diff([1, 2, 3], [1, 2]), ("resync", 0))
 
+    def test_compatibility_matrix_and_cli(self):
+        from loom.cli import build_parser
+        from loom.runtime.compat import assess_combo, render_compatibility_table
+
+        self.assertEqual(assess_combo("dory2_4b", "qwen4", "coprocessor", "tarot_arcana")["tier"], "full")
+        self.assertEqual(assess_combo("dory2_4b", "qwen4", "coprocessor", "swahili_vocab")["tier"], "term_only")
+        self.assertEqual(assess_combo("qwen35_4b", "qwen4", "coprocessor", "swahili_vocab")["tier"], "full")
+        self.assertEqual(assess_combo("olmo2_1b", "qwen4", "one_way", "swahili_vocab")["tier"], "full")
+        tbl = render_compatibility_table()
+        self.assertIn("dory2_4b", tbl)
+        self.assertIn("term_only", tbl)
+        ns = build_parser().parse_args(["compat", "--host", "dory2_4b", "--domain", "swahili_vocab"])
+        self.assertEqual(ns.cmd, "compat")
+        self.assertEqual(ns.host, "dory2_4b")
+
 
 if __name__ == "__main__":
     unittest.main()

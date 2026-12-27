@@ -35,7 +35,9 @@ def run_chat_client(base_url: str = "http://127.0.0.1:8790", *, max_tokens: int 
             data = json.loads(urllib.request.urlopen(f"{url}/v1/loom/cartridges").read())
             for c in data["cartridges"]:
                 mark = "*" if c["active"] else " "
-                print(f"  [{mark}] {c['domain_id']:24s} ({c['discovery_mechanism']}, {c['n_distinctive_experts']} uniq)")
+                compat = c.get("host_compatibility")
+                tag = f" [{compat}]" if compat and compat != "full" else ""
+                print(f"  [{mark}] {c['domain_id']:24s} ({c['discovery_mechanism']}, {c['n_distinctive_experts']} uniq){tag}")
             continue
         if line.startswith("/mount"):
             doms = line.split()[1:]

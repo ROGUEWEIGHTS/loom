@@ -76,6 +76,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "pack/fast_pack.py",
             "runtime/arch.py",
             "runtime/catalog.py",
+            "runtime/compat.py",
             "runtime/console_ui.py",
             "runtime/hub.py",
             "runtime/pager_index.py",
