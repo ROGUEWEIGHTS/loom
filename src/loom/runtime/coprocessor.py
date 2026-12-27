@@ -92,7 +92,7 @@ class RoundTripCoProcessorStreamer:
 
     def __init__(
         self, host_model: Any, host_tok: Any, runtime: Any, key_dir: Path, controller: AutoPagingController,
-        *, alpha_delta: float = 0.70, alpha_cont: float = 0.55,
+        *, alpha_delta: float = 0.70, alpha_cont: float = 0.25,
     ) -> None:
         import mlx.core as mx
         from loom.pack.schema import load_loomkey
@@ -322,7 +322,8 @@ class LiveCoProcessorBackend:
             if unknown:
                 raise ValueError(f"Unknown cartridge domain(s): {unknown}")
             self.auto_page, self.active_manual = False, list(dict.fromkeys(domains))
-            return {"active_cartridges": list(self.active_manual), "auto_page": False, "mount_ms": 0.0}
+            mount_ms = self.ctrl.ensure_base_mounted() if not self.active_manual else 0.0
+            return {"active_cartridges": list(self.active_manual), "auto_page": False, "mount_ms": mount_ms}
 
     def set_autopage(self, enabled: bool, max_active: int | None = None) -> dict[str, Any]:
         with self._lock:

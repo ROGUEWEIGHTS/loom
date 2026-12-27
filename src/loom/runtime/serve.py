@@ -173,17 +173,19 @@ def create_server(backend: Any, *, host: str = "127.0.0.1", port: int = 8790) ->
 
 
 def run_server_cli(args: argparse.Namespace) -> None:
+    host_key = args.host_model or ("qwen35_4b" if args.coprocessor else "olmo2_1b")
+    max_active = args.max_active if args.max_active is not None else (1 if args.coprocessor else 2)
     backend: Any = MockLoomBackend() if args.mock else create_live_backend(
         models_dir=args.models_dir,
         core_dir=args.core,
-        host_key=args.host_model,
+        host_key=host_key,
         key_dir=args.key,
         base_glue_dir=args.base_glue,
         scry_graph=args.scry_graph,
         donor_dir=args.donor_dir,
         budget_k=args.budget_k,
         svd_rank=args.svd_rank,
-        max_active=args.max_active,
+        max_active=max_active,
         page_every=args.page_every,
         bf16_host=args.bf16_host,
         verify_sha=args.verify_sha,
@@ -207,7 +209,7 @@ def add_serve_subcommands(sub: argparse._SubParsersAction) -> None:
     p_sv.add_argument("--port", type=int, default=8790)
     p_sv.add_argument("--models-dir", type=Path, default=None)
     p_sv.add_argument("--core", type=Path, default=None)
-    p_sv.add_argument("--host-model", default="olmo2_1b", choices=sorted(HOST_SPECS))
+    p_sv.add_argument("--host-model", default=None, choices=sorted(HOST_SPECS), help="Host model (default: qwen35_4b with --coprocessor, else olmo2_1b)")
     p_sv.add_argument("--key", type=Path, default=None)
     p_sv.add_argument("--base-glue", type=Path, default=None)
     p_sv.add_argument("--scry-graph", type=Path, default=None)
@@ -216,7 +218,7 @@ def add_serve_subcommands(sub: argparse._SubParsersAction) -> None:
     p_sv.add_argument("--svd-rank", type=int, default=None, help="Optional SVD low-rank compression for 397B Plato's Key (e.g. 600)")
     p_sv.add_argument("--native", action="store_true", help="Run standalone LoomCore natively without a 1B host")
     p_sv.add_argument("--coprocessor", action="store_true", help="Round-Trip Co-Processor: intact Instruct host + auto-paged LoomCore specialist cartridges")
-    p_sv.add_argument("--max-active", type=int, default=2)
+    p_sv.add_argument("--max-active", type=int, default=None, help="Max simultaneous auto-paged cartridges (default: 1 with --coprocessor, else 2)")
     p_sv.add_argument("--page-every", type=int, default=16)
     p_sv.add_argument("--bf16-host", action="store_true")
     p_sv.add_argument("--verify-sha", action="store_true")

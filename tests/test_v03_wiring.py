@@ -17,6 +17,8 @@ from loom.pack.bridge import compress_loomkey_svd
 from loom.pack.fast_pack import pack_cartridge_pread
 from loom.pack.schema import load_loomkey, save_loomkey, validate_package
 from loom.runtime.arch import detect_core_arch
+from loom.runtime.catalog import HOST_SPECS
+from loom.runtime.coprocessor import _eos_id_set, _host_layers
 
 
 def _write_sf(path: Path, tensors: dict[str, tuple[np.ndarray, str]]) -> None:
@@ -139,6 +141,29 @@ class TestV03Wiring(unittest.TestCase):
         self.assertEqual((a3.budget_k, a3.svd_rank, a3.native), (1024, 600, True))
         a4 = ap.parse_args(["serve", "--host-model", "qwen35_4b", "--coprocessor"])
         self.assertEqual((a4.host_model, a4.coprocessor), ("qwen35_4b", True))
+        a5 = ap.parse_args(["serve", "--coprocessor"])
+        self.assertIsNone(a5.host_model)
+        self.assertIsNone(a5.max_active)
+        self.assertIn("qwen35_4b", HOST_SPECS)
+
+        class _FakeTok:
+            eos_token_id = [248046, 248044]
+
+            def convert_tokens_to_ids(self, s: str) -> int:
+                return 248046 if s == "<|im_end|>" else -1
+
+        self.assertEqual(_eos_id_set(_FakeTok()), {248044, 248046})
+
+        class _LM:
+            layers = ["l0", "l1"]
+
+        class _Wrap:
+            language_model = _LM()
+
+        class _Model:
+            model = _Wrap()
+
+        self.assertEqual(_host_layers(_Model()), ["l0", "l1"])
 
 
 if __name__ == "__main__":
