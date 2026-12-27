@@ -1,13 +1,17 @@
-# Depends on: __future__, argparse, dataclasses, json, typing.
-# Provides: Pure-CPU Host × Core × Mode × Cartridge compatibility matrix (`HOST_PROFILES`, `CORE_PROFILES`, `assess_combo`, `render_compatibility_table`, `add_compat_subcommand`) for `loom compat` and `/v1/loom/cartridges`.
-"""Pure-CPU compatibility matrix for Loom Host, Core, Mode, and Cartridge combinations."""
+# Depends on: __future__, argparse, dataclasses, json, math, pathlib, typing, numpy.
+# Provides: Pure-CPU Host × Core × Mode × Cartridge compatibility matrix (`HOST_PROFILES`, `CORE_PROFILES`, `assess_combo`, `render_compatibility_table`, `stackability_report_for_domains`, `add_compat_subcommand`) for `loom compat` and `loom compat --stack`.
+"""Pure-CPU compatibility matrix & zero-data multi-cartridge stackability checks for Loom."""
 
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
 import json
-from typing import Any
+import math
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -179,16 +183,123 @@ def render_compatibility_table(host_filter: str | None = None) -> str:
     return "\n".join(lines)
 
 
+def _load_expert_map(cart_path: Path) -> tuple[str, dict[int, list[int]]]:
+    p = Path(cart_path).expanduser()
+    mp = (p / "manifest.json") if p.is_dir() else p
+    man = json.loads(mp.read_text(encoding="utf-8"))
+    dom = str(man.get("domain_id") or p.name)
+    emap = {int(k): [int(e) for e in v] for k, v in (man.get("expert_map") or {}).items()}
+    return dom, emap
+
+
+def stackability_report_for_domains(
+    cart_paths: Sequence[Path | str],
+    *,
+    atlas_path: Path | str | None = None,
+    base_glue_path: Path | str | None = None,
+    ridge: float = 1e-6,
+) -> dict[str, Any]:
+    """Zero-data multi-cartridge Regulator stackability report before mounting weights.
+
+    - With `--atlas`: computes exact 3D `U_out` operator Gram determinant (`cartridge_regulator_matrix`)
+      and detects hidden multi-domain Isogeny Bridges.
+    - Without `--atlas`: computes exact support-overlap Gram determinant on non-Base-Glue slots
+      (zero weights loaded, milliseconds pure CPU).
+    """
+    if not cart_paths:
+        raise ValueError("stackability_report_for_domains requires at least one cartridge path")
+    maps: dict[str, dict[int, list[int]]] = {}
+    for cp in cart_paths:
+        dom, em = _load_expert_map(Path(cp))
+        key = dom if dom not in maps else f"{dom}_{len(maps)}"
+        maps[key] = em
+    base_map = _load_expert_map(Path(base_glue_path))[1] if base_glue_path is not None else None
+    names = sorted(maps.keys())
+    m = len(names)
+
+    if atlas_path is not None:
+        from loom.scry_moe.regulator import cartridge_regulator_matrix, detect_isogeny_bridges
+
+        at = np.load(Path(atlas_path).expanduser())
+        l0 = int(at["layer_indices"][0])
+        u_map = {l0 + i: at["u_out"][i] for i in range(int(at["u_out"].shape[0]))}
+        s_map = {l0 + i: at["s_out"][i] for i in range(int(at["s_out"].shape[0]))}
+        reg = cartridge_regulator_matrix(maps, u_map, s_map, base_expert_map=base_map, ridge=ridge)
+        gram = np.asarray(reg["gram_matrix"], dtype=np.float64)
+        bridges = detect_isogeny_bridges(reg, maps, base_expert_map=base_map)
+        mode = "scry_3d_uout_regulator"
+        logdet = float(reg["regulator_logdet"])
+        stack_idx = float(reg["stackability_index"])
+        min_eig = float(reg["min_eigenvalue"])
+    else:
+        bset = {(int(l), int(e)) for l, es in (base_map or {}).items() for e in es}
+        slot_sets = {n: {(int(l), int(e)) for l, es in maps[n].items() for e in es} - bset for n in names}
+        gram = np.eye(m, dtype=np.float64)
+        for i in range(m):
+            si = slot_sets[names[i]]
+            for j in range(i + 1, m):
+                sj = slot_sets[names[j]]
+                denom = math.sqrt(max(float(len(si) * len(sj)), 1.0))
+                gram[i, j] = gram[j, i] = len(si & sj) / denom
+        eigs = np.maximum(np.linalg.eigvalsh(0.5 * (gram + gram.T)), float(ridge))
+        logdet = float(np.sum(np.log(eigs)))
+        stack_idx = math.exp(logdet / max(float(m), 1.0)) if m > 0 else 1.0
+        min_eig = float(eigs[0]) if m > 0 else 1.0
+        bridges = []
+        mode = "support_overlap_regulator"
+
+    max_pair: dict[str, Any] | None = None
+    max_ov = -1.0
+    for i in range(m):
+        for j in range(i + 1, m):
+            if float(gram[i, j]) > max_ov:
+                max_ov = float(gram[i, j])
+                max_pair = {"pair": [names[i], names[j]], "overlap_cos": round(max_ov, 5)}
+
+    verdict = "clean_stack" if stack_idx >= 0.85 else ("moderate_overlap" if stack_idx >= 0.65 else "collision_risk")
+    return {
+        "mode": mode,
+        "domains": names,
+        "n_cartridges": m,
+        "regulator_logdet": round(logdet, 6),
+        "stackability_index": round(stack_idx, 6),
+        "min_eigenvalue": round(min_eig, 6),
+        "max_overlap_pair": max_pair,
+        "verdict": verdict,
+        "n_isogeny_bridges": len(bridges),
+        "isogeny_bridges": [
+            {"members": b["members"], "n_bridge_experts": b["n_bridge_experts"], "savings_frac": b["savings_frac_of_cluster"]}
+            for b in bridges[:4]
+        ],
+    }
+
+
 def add_compat_subcommand(sub: argparse._SubParsersAction) -> None:
-    """Register `loom compat` on the root CLI parser."""
-    p = sub.add_parser("compat", help="Show Host × Core × Mode × Cartridge compatibility matrix")
+    """Register `loom compat` (including `--stack` zero-data stackability check) on the root CLI parser."""
+    p = sub.add_parser("compat", help="Show Host × Core × Mode compatibility matrix or --stack cartridge check")
     p.add_argument("--host", default=None, choices=sorted(HOST_PROFILES))
     p.add_argument("--domain", default=None, help="Check a specific cartridge domain (e.g. swahili_vocab, tarot_arcana)")
     p.add_argument("--mode", default="coprocessor", choices=("coprocessor", "one_way"))
     p.add_argument("--core-arch", default="qwen4", choices=sorted(CORE_PROFILES))
+    p.add_argument("--stack", nargs="+", type=Path, default=None, help="Zero-data Regulator stackability check for 2+ .loomcart/ dirs")
+    p.add_argument("--atlas", type=Path, default=None, help="Optional scry 3D atlas .npz for exact U_out operator Regulator")
+    p.add_argument("--base-glue", type=Path, default=None, help="Optional Base-Glue .loomcart/ excluded from overlap")
     p.add_argument("--json", action="store_true")
 
     def _run(args: argparse.Namespace) -> None:
+        if args.stack:
+            rep = stackability_report_for_domains(args.stack, atlas_path=args.atlas, base_glue_path=args.base_glue)
+            if args.json:
+                print(json.dumps(rep, indent=2))
+            else:
+                mp = rep["max_overlap_pair"]
+                pair_s = f"{mp['pair'][0]}<->{mp['pair'][1]} ({mp['overlap_cos']:.4f})" if mp else "n/a"
+                print(
+                    f"Loom Stackability ({rep['mode']}) | {rep['n_cartridges']} carts: {', '.join(rep['domains'])}\n"
+                    f"  verdict={rep['verdict']} | stackability_index={rep['stackability_index']:.4f} "
+                    f"| logdet={rep['regulator_logdet']:.4f} | min_eig={rep['min_eigenvalue']:.4f} | max_pair={pair_s}"
+                )
+            return
         if args.domain and args.host:
             res = assess_combo(args.host, args.core_arch, args.mode, args.domain)
             print(json.dumps(res, indent=2) if args.json else f"{args.host} + {args.core_arch} ({args.mode}) + {args.domain} -> {res['tier']} [{res['mechanism']}]\n  {res['note']}")

@@ -94,6 +94,7 @@ class RoundTripCoProcessorStreamer:
     def __init__(
         self, host_model: Any, host_tok: Any, runtime: Any, key_dir: Path, controller: AutoPagingController,
         *, alpha_delta: float = 0.70, alpha_cont: float = 0.25, quotient_gate: bool = False,
+        dark_layer_rescuer: Any | None = None,
     ) -> None:
         import mlx.core as mx
         from loom.pack.schema import load_loomkey
@@ -101,6 +102,7 @@ class RoundTripCoProcessorStreamer:
         self.host_m, self.tok, self.rt, self.ctrl = host_model, host_tok, runtime, controller
         self.layers, self.eos = _host_layers(host_model), _eos_id_set(host_tok)
         self.alpha_delta, self.alpha_cont, self.quotient_gate = float(alpha_delta), float(alpha_cont), bool(quotient_gate)
+        self.dark_layer_rescuer = dark_layer_rescuer
         km, karr = load_loomkey(Path(key_dir), preserve_compact=True)
         self.cut_layer = int(km["donor"]["cut_layer"])
         self.taps = tuple(int(t) for t in km["host"]["tap_layers"])
@@ -168,7 +170,7 @@ class RoundTripCoProcessorStreamer:
             ids = list(self.tok.encode(prompt, add_special_tokens=False))
             h_cache = self.host_m.make_cache()
             lg_h0, xh0 = self._host_step(ids, h_cache, capture_taps=True)
-            use_coproc, c_cache, b_cache, lp_b0 = False, None, None, None
+            use_coproc, c_cache, b_cache, lp_b0, last_mass = False, None, None, None, None
             base_map = self.ctrl.pager.index.base_glue.expert_map if self.ctrl.pager.index.base_glue else None
 
             if auto_page and len(self.ctrl.pager.index.entries) > 0:
@@ -179,6 +181,7 @@ class RoundTripCoProcessorStreamer:
                 lg_b0 = self._coproc_step(ids, xh0, l_cache, offset=0)
                 u0, u1 = user_span if user_span else (0, len(ids))
                 mass = _drain_focused_mass(self.ctrl, u0, u1)
+                last_mass = mass
                 self.ctrl.enable_telemetry(False)
                 dec = self.ctrl.pager.observe(mass, is_prefill=True)
                 mount_ms = self.ctrl._apply_mount(dec.active_paths) if dec.active_paths else 0.0
@@ -212,6 +215,10 @@ class RoundTripCoProcessorStreamer:
                 if self.quotient_gate:
                     from loom.runtime.equivariant_bsd_gate import quotient_gate_with_sha_mx
                     comb0, sha0 = quotient_gate_with_sha_mx(lp_h0, lp_c0, lp_b0, alpha_max=self.alpha_delta)
+                    if self.dark_layer_rescuer is not None and sha0.get("sha_action") == "page_in_or_fallback" and last_mass is not None:
+                        comb0, sha0, rmeta = self.dark_layer_rescuer.try_rescue(self, ids, xh0, lp_h0, lp_b0, comb0, sha0, last_mass)
+                        if stats_out is not None:
+                            stats_out["dark_layer_rescue"] = rmeta
                     if stats_out is not None:
                         stats_out["sha_gate"] = sha0
                 else:

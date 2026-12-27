@@ -113,6 +113,9 @@ def propagate_scry_circuit_scores(
     n_hops: int = 4,
     w_backward: float = 1.0,
     w_forward: float = 0.35,
+    laplace_depth_kernel: bool = False,
+    n_layers: int | None = None,
+    n_experts: int | None = None,
 ) -> np.ndarray:
     """Bidirectional multi-hop propagation on the DC-cleaned static scry MoE circuit graph."""
     rw_s = np.asarray(a_rw, dtype=np.float32)
@@ -122,6 +125,9 @@ def propagate_scry_circuit_scores(
     comb = np.float32(alpha_rw) * (rw_s / np.float32(max(rw_scale, 1e-8))) + np.float32(1.0 - alpha_rw) * (
         cf_s / np.float32(max(cf_scale, 1e-8))
     )
+    if laplace_depth_kernel and n_layers is not None and n_experts is not None:
+        from loom.scry_moe.selmer_dark_layers import apply_laplace_depth_kernel
+        comb = apply_laplace_depth_kernel(comb, n_layers=n_layers, n_experts=n_experts)
 
     out = np.zeros(rw_s.shape[0], dtype=np.float64)
     if abs(float(w_backward)) > 0.0:
@@ -258,6 +264,9 @@ def diffuse_manifold_on_scry_graph(
     n_hops: int = 2,
     w_fwd: float = 0.25,
     w_bwd: float = 0.25,
+    laplace_depth_kernel: bool = False,
+    n_layers: int | None = None,
+    n_experts: int | None = None,
 ) -> np.ndarray:
     """Propagate nonnegative manifold_scry_3d potential over static scry circuit graph A_rw + A_cf."""
     rw_s = np.asarray(a_rw, dtype=np.float32)
@@ -267,6 +276,9 @@ def diffuse_manifold_on_scry_graph(
     comb = np.float32(alpha_rw) * (rw_s / np.float32(max(rw_scale, 1e-8))) + np.float32(1.0 - alpha_rw) * (
         cf_s / np.float32(max(cf_scale, 1e-8))
     )
+    if laplace_depth_kernel and n_layers is not None and n_experts is not None:
+        from loom.scry_moe.selmer_dark_layers import apply_laplace_depth_kernel
+        comb = apply_laplace_depth_kernel(comb, n_layers=n_layers, n_experts=n_experts)
 
     loc = np.asarray(local_potential, dtype=np.float64).reshape(-1)
     seed_pos = np.maximum(loc, 0.0).astype(np.float32)

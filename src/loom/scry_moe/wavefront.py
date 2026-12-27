@@ -217,6 +217,9 @@ def discover_wavefront_manifest(
     max_auto_k: int = 1024,
     simplex_weight_power: float = 2.0,
     exclude_base_glue: Path | None = None,
+    laplace_depth_kernel: bool = False,
+    selmer_filter: bool = False,
+    ramified_layers: Sequence[int] | None = None,
     seed: int = 20261226,
 ) -> dict[str, Any]:
     """End-to-end wavefront_scry_3d discovery on Standalone LoomCore OS + os.pread donor tracking."""
@@ -264,10 +267,21 @@ def discover_wavefront_manifest(
         p_dom_tok_by_layer=p_dom_tok, p_neu_tok_by_layer=p_neu_tok,
         simplex_weight_power=float(simplex_weight_power),
     )
-    scores = diffuse_manifold_on_scry_graph(aligned["local_potential"], a_rw_dc, a_cf_dc)
+    scores = diffuse_manifold_on_scry_graph(
+        aligned["local_potential"], a_rw_dc, a_cf_dc,
+        laplace_depth_kernel=bool(laplace_depth_kernel), n_layers=n_l, n_experts=n_e,
+    )
     sc_2d = scores.reshape(n_l, n_e)
     if use_quiver:
         sc_2d = sc_2d + float(quiver_weight) * quiver_conduit_bonus(u_out, s_out, u_in, s_in, sc_2d)
+    selmer_meta: dict[str, Any] | None = None
+    if selmer_filter:
+        from loom.scry_moe.selmer_dark_layers import selmer_admissibility_filter
+        neu_r3d = (aligned["r3d_raw"] - aligned["r3d_exc"]).reshape(n_l, n_e)
+        sc_2d, selmer_meta = selmer_admissibility_filter(
+            sc_2d, neutral_scores_2d=neu_r3d, domain_cone_2d=aligned["r3d_exc"].reshape(n_l, n_e),
+            layer_offset=l0, ramified_layers=ramified_layers,
+        )
 
     excluded_glue_k = 0
     if exclude_base_glue is not None:
@@ -332,6 +346,8 @@ def discover_wavefront_manifest(
             "adaptive_mass_enabled": bool(adaptive_mass),
             "simplex_weight_power": float(simplex_weight_power),
             "excluded_base_glue_k": int(excluded_glue_k),
+            "laplace_depth_kernel": bool(laplace_depth_kernel),
+            "selmer_filter": selmer_meta,
             "tier_analysis": tier_info,
         },
         "expert_map": {str(k): v for k, v in emap.items()},
