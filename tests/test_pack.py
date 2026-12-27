@@ -152,6 +152,16 @@ class TestPackSchemaBridgeDelta(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_loomcore(core_dir)
 
+            # Honest unmeasured leakage_audit passes, contradictory or nonzero overlap fails
+            (cdir / "manifest.json").write_text(json.dumps(dict(m, leakage_audit={"status": "unmeasured", "zero_leakage_checked": False})) + "\n")
+            validate_package(cdir)
+            (cdir / "manifest.json").write_text(json.dumps(dict(m, leakage_audit={"status": "unmeasured", "zero_leakage_checked": True})) + "\n")
+            with self.assertRaises(ValueError):
+                validate_package(cdir)
+            (cdir / "manifest.json").write_text(json.dumps(dict(m, leakage_audit={"probe_eval_overlap": 2})) + "\n")
+            with self.assertRaises(ValueError):
+                validate_package(cdir)
+
     def test_union_merge_and_lossless_delta_roundtrip(self):
         merged = merge_expert_maps([{"4": [1, 3]}, {"4": [2, 3], "8": [5]}])
         self.assertEqual(merged, {"4": [1, 2, 3], "8": [5]})

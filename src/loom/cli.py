@@ -140,7 +140,7 @@ def _cmd_discover_base_glue(args: argparse.Namespace) -> None:
         "pruning": {"discovery_mechanism": "static_scry_3d_dc", "k_kept": sum(len(v) for v in emap.values()), **pruning_extra},
         "expert_map": {str(k): v for k, v in emap.items()},
         "control_map": {str(k): v for k, v in cmap.items()},
-        "leakage_audit": {"probe_eval_overlap": 0}, "files": {},
+        "leakage_audit": {"status": "unmeasured", "zero_leakage_checked": False}, "files": {},
     }
     args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
     args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n")

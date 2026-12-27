@@ -215,7 +215,7 @@ def build_and_save_loomkey(
         mode=mode,
         host=dict(host_meta or {"d_in": int(X.shape[1])}),
         donor=dict(donor_meta or {"d_model": d_bus, "cut_layer": 4}),
-        calibration={"n_aligned_pairs": int(X.shape[0]), "zero_leakage_checked": True},
+        calibration={"n_aligned_pairs": int(X.shape[0]), "zero_leakage_checked": False},
         fit_metrics=fit_metrics,
         W_key=W_key,
         bus_names=buses,

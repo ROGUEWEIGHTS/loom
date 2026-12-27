@@ -167,8 +167,13 @@ def validate_package(pkg_dir: Path, *, strict_mechanism: bool = True) -> dict[st
         if strict_mechanism:
             validate_discovery_mechanism(m)
         leak = m.get("leakage_audit")
-        if isinstance(leak, Mapping) and int(leak.get("probe_eval_overlap", 0)) != 0:
-            raise ValueError("Leakage check failed: probe_eval_overlap != 0")
+        if isinstance(leak, Mapping):
+            ov = leak.get("probe_eval_overlap")
+            if leak.get("status") == "unmeasured":
+                if leak.get("zero_leakage_checked") is True or (ov is not None and int(ov) != 0):
+                    raise ValueError("Contradictory unmeasured leakage_audit")
+            elif ov is not None and int(ov) != 0:
+                raise ValueError("Leakage check failed: probe_eval_overlap != 0")
         cmap = m.get("control_map") or {}
         if set(expert_map_to_pairs(m["expert_map"])) & set(expert_map_to_pairs(cmap)):
             raise ValueError("Invalid .loomcart: expert_map overlaps control_map")

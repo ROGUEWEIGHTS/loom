@@ -192,7 +192,7 @@ def discover_manifold_manifest(
         },
         "expert_map": {str(k): v for k, v in emap.items()},
         "control_map": {str(k): v for k, v in cmap.items()},
-        "leakage_audit": {"probe_eval_overlap": 0},
+        "leakage_audit": {"status": "unmeasured", "zero_leakage_checked": False},
         "files": {},
     }
     out_manifest = Path(out_manifest).expanduser()

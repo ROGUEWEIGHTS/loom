@@ -74,7 +74,7 @@ def shard_manifests_by_subcones(
             "pruning": {"discovery_mechanism": "static_scry_3d_blind", "k_kept": sum(len(v) for v in merged.values())},
             "expert_map": {str(k): v for k, v in merged.items()},
             "control_map": {str(k): v for k, v in cmap.items()},
-            "leakage_audit": {"probe_eval_overlap": 0}, "files": {},
+            "leakage_audit": {"status": "unmeasured", "zero_leakage_checked": False}, "files": {},
         }
         fp = out_dir / f"subcone_shard_{si:02d}.manifest.json"
         fp.write_text(json.dumps(m_out, indent=2) + "\n", encoding="utf-8")

@@ -283,7 +283,7 @@ def pack_q4_cartridge_from_shards(
         "pruning": {"discovery_mechanism": mech, "k_kept": k_kept, "n_layers_active": len(emap)},
         "expert_map": emap,
         "control_map": cmap,
-        "leakage_audit": dict(manifest_in.get("leakage_audit", {"probe_eval_overlap": 0})),
+        "leakage_audit": dict(manifest_in.get("leakage_audit", {"status": "unmeasured", "zero_leakage_checked": False})),
         "files": {"experts.safetensors": {"sha256": sha256_file(sf_path), "bytes": int(sf_path.stat().st_size)}},
     }
     if manifest_in.get("discovery_meta"):
