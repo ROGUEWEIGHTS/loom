@@ -183,7 +183,7 @@ class StandaloneQwen35Core:
             _new_api = True
 
         t0 = time.perf_counter()
-        self.core_dir = Path(core_dir)
+        self.core_dir, self.routing_policy = Path(core_dir), str(routing_policy)
         cfg = json.loads((self.core_dir / "config.json").read_text(encoding="utf-8"))
         tc = cfg.get("text_config", cfg)
         self.targs = TextModelArgs.from_dict(tc)
@@ -227,16 +227,14 @@ class StandaloneQwen35Core:
         nn.quantize(model, group_size=def_gs, bits=def_b, mode=def_m, class_predicate=_pred)
         model.load_weights(list(w.items()), strict=True)
         mx.eval(model.parameters())
-        del w
-        gc.collect()
-        mx.clear_cache()
+        del w; gc.collect(); mx.clear_cache()
         self.model, self.load_s = model, round(time.perf_counter() - t0, 2)
 
     def unmount(self) -> None:
         import mlx.core as mx
+        pol = getattr(self, "routing_policy", "zero_masked")
         for lyr in self.model.model.layers:
-            lyr.mlp.mount([], {})
-            lyr.mlp.mount_dynamic([], {})
+            lyr.mlp.mount([], {}); lyr.mlp.mount_dynamic([], {}); lyr.mlp.routing_policy = pol
         gc.collect(); mx.clear_cache()
 
     def unmount_dynamic(self) -> None:
@@ -267,8 +265,9 @@ class Qwen35LoomRuntime:
         self.core.unmount()
         self.mounted_provenance = []
 
-    def mount(self, *cart_dirs: Path, use_ctrl: bool = False) -> dict[str, Any]:
+    def mount(self, *cart_dirs: Path, use_ctrl: bool = False, auto_routing_policy: bool = True) -> dict[str, Any]:
         import mlx.core as mx
+        from loom.scry_moe.wavefront_math import resolve_mount_routing_policy
 
         if not cart_dirs:
             self.unmount()
@@ -277,30 +276,27 @@ class Qwen35LoomRuntime:
         chain = resolve_cartridge_chain(cart_dirs)
         self.unmount()
         by_l: dict[int, dict[int, dict[str, tuple[mx.array, mx.array, mx.array | None]]]] = {}
+        loaded_m: list[dict[str, Any]] = []
         for cd in chain:
             m = json.loads((Path(cd) / "manifest.json").read_text(encoding="utf-8"))
-            emap = m["control_map"] if use_ctrl else m["expert_map"]
-            sf = mx.load(str(Path(cd) / "experts.safetensors"))
+            loaded_m.append(m)
+            emap, sf = (m["control_map"] if use_ctrl else m["expert_map"]), mx.load(str(Path(cd) / "experts.safetensors"))
             for l_str, eids in emap.items():
-                li = int(l_str)
-                ld = by_l.setdefault(li, {})
+                ld = by_l.setdefault(int(l_str), {})
                 for pos, eid in enumerate(eids):
                     ei = int(eid)
                     if ei in ld:
                         continue
-                    ld[ei] = {
-                        p: (sf[f"L{li}_{p}_weight"][pos], sf[f"L{li}_{p}_scales"][pos], sf[f"L{li}_{p}_biases"][pos])
-                        for p in ("gate_proj", "up_proj", "down_proj")
-                    }
-            del sf
-            gc.collect()
-            mx.clear_cache()
+                    ld[ei] = {p: (sf[f"L{int(l_str)}_{p}_weight"][pos], sf[f"L{int(l_str)}_{p}_scales"][pos], sf[f"L{int(l_str)}_{p}_biases"][pos]) for p in ("gate_proj", "up_proj", "down_proj")}
+            del sf; gc.collect(); mx.clear_cache()
 
         union_k = 0
+        eff_pol = resolve_mount_routing_policy(loaded_m, default_policy=getattr(self.core, "routing_policy", "zero_masked")) if auto_routing_policy else getattr(self.core, "routing_policy", "zero_masked")
         for li, ld in sorted(by_l.items()):
             eids = sorted(ld.keys())
             union_k += len(eids)
             projs = {p: tuple(mx.stack([ld[e][p][k] for e in eids], axis=0) for k in range(3)) for p in ("gate_proj", "up_proj", "down_proj")}
+            self.model.model.layers[li].mlp.routing_policy = eff_pol
             self.model.model.layers[li].mlp.mount(eids, projs)
             mx.eval(*[t for tup in projs.values() for t in tup])
             ld.clear()
@@ -309,7 +305,7 @@ class Qwen35LoomRuntime:
         mx.clear_cache()
         prov = collect_cartridge_provenance(chain, use_ctrl=use_ctrl)
         self.mounted_provenance = prov
-        return {"union_k": union_k, "mount_ms": round((time.perf_counter() - t0) * 1000.0, 1), "provenance": prov}
+        return {"union_k": union_k, "mount_ms": round((time.perf_counter() - t0) * 1000.0, 1), "routing_policy": eff_pol, "provenance": prov}
 
     def mount_raw_tensors(
         self,

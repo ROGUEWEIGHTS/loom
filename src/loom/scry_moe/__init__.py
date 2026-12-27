@@ -54,10 +54,21 @@ from loom.scry_moe.sparse_graph import (
 from loom.scry_moe.wavefront_math import (
     quiver_conduit_bonus,
     recommend_extraction_tier,
+    resolve_mount_routing_policy,
     select_adaptive_mass_experts,
     select_layer_kept_mass_floor,
     shard_wide_pool_by_subcones,
     shrinkage_renorm_scale,
+)
+from loom.scry_moe.regulator import (
+    cartridge_regulator_matrix,
+    detect_isogeny_bridges,
+    regulator_stackability_score,
+)
+from loom.scry_moe.sheaf_cohomology import (
+    hodge_h1_hole_fill,
+    sheaf_hodge_obstruction,
+    subspace_tamagawa_scale,
 )
 
 __all__ = [
@@ -66,10 +77,12 @@ __all__ = [
     "build_sparse_scry_graph",
     "bus_compatibility_matrix",
     "cartridge_interference_matrix",
+    "cartridge_regulator_matrix",
     "combine_weighted_expert_maps",
     "compute_content_feed_matrix",
     "compute_manifold_expert_alignment",
     "compute_router_wake_matrix",
+    "detect_isogeny_bridges",
     "diffuse_manifold_on_scry_graph",
     "diffuse_manifold_sparse",
     "discover_blind_communities",
@@ -80,6 +93,7 @@ __all__ = [
     "global_zscore",
     "gram_operator_pair_metrics",
     "graph_hub_features",
+    "hodge_h1_hole_fill",
     "layerwise_zscore",
     "make_layer_matched_random_control",
     "orthogonal_peel_layer",
@@ -90,6 +104,8 @@ __all__ = [
     "propagate_sparse_scry",
     "quiver_conduit_bonus",
     "recommend_extraction_tier",
+    "resolve_mount_routing_policy",
+    "regulator_stackability_score",
     "remove_layer_dc_directions",
     "remove_layer_dc_fast",
     "score_dc_static_glue",
@@ -98,6 +114,8 @@ __all__ = [
     "score_domain_vocab_anchors",
     "score_unstructured_router_only_baseline",
     "select_adaptive_mass_experts",
+    "sheaf_hodge_obstruction",
+    "subspace_tamagawa_scale",
     "select_budgeted_experts",
     "select_layer_kept_mass_floor",
     "shard_wide_pool_by_subcones",

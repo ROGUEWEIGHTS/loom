@@ -210,6 +210,8 @@ def discover_wavefront_manifest(
     quiver_weight: float = 0.35,
     adaptive_mass: bool = False,
     layer_start_cut: int | None = None,
+    auto_k: bool = False,
+    max_auto_k: int = 1024,
     seed: int = 20261226,
 ) -> dict[str, Any]:
     """End-to-end wavefront_scry_3d discovery on Standalone LoomCore OS + os.pread donor tracking."""
@@ -261,10 +263,17 @@ def discover_wavefront_manifest(
     if use_quiver:
         sc_2d = sc_2d + float(quiver_weight) * quiver_conduit_bonus(u_out, s_out, u_in, s_in, sc_2d)
 
-    tier_info = recommend_extraction_tier(p_dom_mean, layer_offset=l0, target_mass=0.80, static_k_budget=k_total)
+    tier_info = recommend_extraction_tier(
+        p_dom_mean, layer_offset=l0, target_mass=0.80, static_k_budget=k_total, max_auto_k=max_auto_k,
+    )
+    eff_k = int(tier_info["recommended_k_total"]) if auto_k else int(k_total)
+    if auto_k and eff_k != int(k_total):
+        tier_info = recommend_extraction_tier(
+            p_dom_mean, layer_offset=l0, target_mass=0.80, static_k_budget=eff_k, max_auto_k=max_auto_k,
+        )
     if adaptive_mass or layer_start_cut is not None:
         emap = select_adaptive_mass_experts(
-            sc_2d, p_dom_mean, layer_offset=l0, k_total=k_total,
+            sc_2d, p_dom_mean, layer_offset=l0, k_total=eff_k,
             min_per_layer=min(min_per_layer, 2) if adaptive_mass else min_per_layer,
             mass_boost=0.5 if adaptive_mass else 0.0,
             layer_start_cut=layer_start_cut,
@@ -273,7 +282,7 @@ def discover_wavefront_manifest(
         glue_sc = predict_static_base_glue(a_rw_dc, a_cf_dc, n_l, n_e) if glue_quota > 0 else None
         emap = select_budgeted_experts(
             sc_2d.reshape(-1), layer_offset=l0, n_layers=n_l, n_experts=n_e,
-            k_total=k_total, min_per_layer=min_per_layer,
+            k_total=eff_k, min_per_layer=min_per_layer,
             static_glue_scores=glue_sc, glue_quota=glue_quota,
         )
     cmap = make_layer_matched_random_control(emap, n_experts=n_e, seed=seed)

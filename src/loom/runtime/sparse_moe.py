@@ -13,6 +13,7 @@ import mlx.nn as nn
 import numpy as np
 
 from loom.pack.delta import resolve_delta_dependencies
+from loom.scry_moe.wavefront_math import resolve_mount_routing_policy
 
 
 def _to_mx_quant(arr: np.ndarray, attr: str) -> mx.array:
@@ -215,11 +216,13 @@ def load_and_merge_cartridges(
     sum_k = 0
     cart_names: list[str] = []
     mechanisms: list[str] = []
+    loaded_manifests: list[dict[str, Any]] = []
     q_spec: dict[str, Any] | None = None
 
     for cd, allowed_by_layer in resolved_plan:
         cd = Path(cd)
         m = json.loads((cd / "manifest.json").read_text())
+        loaded_manifests.append(m)
         if not m.get("weights_included", False):
             raise ValueError(f"Cartridge {cd} has weights_included=False")
         cur_q = m.get("expert_quantization")
@@ -287,5 +290,6 @@ def load_and_merge_cartridges(
         "overlap_k": sum_k - union_k,
         "n_layers_active": len(merged_ids),
         "expert_quantization": q_spec,
+        "routing_policy": resolve_mount_routing_policy(loaded_manifests),
     }
     return merged_ids, merged_projs, meta

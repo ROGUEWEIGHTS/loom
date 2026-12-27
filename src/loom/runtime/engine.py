@@ -117,7 +117,8 @@ class LoomCoreRuntime:
         self.model = lm.model
         self.layers = lm.model.layers
         self.tokenizer = _load_tokenizer(self.core_dir)
-        self.mounted_meta: dict[str, Any] = {"cartridges": [], "mechanisms": [], "union_k": 0}
+        self.mounted_meta: dict[str, Any] = {"cartridges": [], "mechanisms": [], "union_k": 0, "routing_policy": "zero_masked"}
+        self._default_routing_policy: str = str(self.manifest.get("routing_policy", "zero_masked"))
         self._l00_forge_loaded = False
 
         if load_l00_forge and (self.core_dir / "l00_forge_experts.safetensors").is_file():
@@ -143,22 +144,32 @@ class LoomCoreRuntime:
         start = 1 if (keep_l00_forge and self._l00_forge_loaded) else 0
         for li in range(start, len(self.layers)):
             self.layers[li].mlp.unmount_experts()
-        self.mounted_meta = {"cartridges": [], "mechanisms": [], "union_k": 0}
+            self.layers[li].mlp.routing_policy = self._default_routing_policy
+        self.mounted_meta = {"cartridges": [], "mechanisms": [], "union_k": 0, "routing_policy": self._default_routing_policy}
         gc.collect()
         mx.clear_cache()
 
-    def mount(self, *cart_dirs: Path, use_control_map: bool = False, keep_l00_forge: bool = True) -> dict[str, Any]:
+    def mount(
+        self,
+        *cart_dirs: Path,
+        use_control_map: bool = False,
+        keep_l00_forge: bool = True,
+        auto_routing_policy: bool = True,
+    ) -> dict[str, Any]:
         t0 = time.perf_counter()
         self.unmount(keep_l00_forge=keep_l00_forge)
         if not cart_dirs:
             return {"mount_ms": 0.0, **self.mounted_meta}
         merged_ids, merged_projs, meta = load_and_merge_cartridges(cart_dirs, use_control_map=use_control_map)
         eq = meta.get("expert_quantization") or self.expert_quant
+        eff_policy = str(meta.get("routing_policy", self._default_routing_policy)) if auto_routing_policy else self._default_routing_policy
         for li, eids in merged_ids.items():
             if li == 0 and keep_l00_forge and self._l00_forge_loaded:
                 continue
+            self.layers[li].mlp.routing_policy = eff_policy
             self.layers[li].mlp.mount_experts(eids, merged_projs[li], bits=int(eq["bits"]), group_size=int(eq["group_size"]))
             mx.eval(*[t for tup in merged_projs[li].values() for t in tup if t is not None])
+        meta["routing_policy"] = eff_policy
         meta["mount_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
         meta["mounted_mb"] = round(self.mounted_cartridge_bytes() / 1e6, 2)
         self.mounted_meta = meta

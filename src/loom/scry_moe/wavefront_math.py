@@ -275,12 +275,43 @@ def shard_wide_pool_by_subcones(
     return [{l: sorted(v) for l, v in sorted(s.items())} for s in shards if s]
 
 
+def resolve_mount_routing_policy(
+    manifests: Sequence[Mapping[str, Any]],
+    *,
+    default_policy: str = "zero_masked",
+) -> str:
+    """Resolve effective MoE routing_policy across 1+ mounted cartridge manifests.
+
+    When a specialist cartridge (non-base_glue) declares an explicit non-default policy such as
+    `shrinkage_renorm`, `renorm_if_hit`, or `kept_mass`, it takes precedence over a `zero_masked`
+    Base-Glue manifest so `LoomCoreRuntime.mount(base_glue, specialist)` activates it automatically.
+    """
+    valid = {"zero_masked", "renorm_if_hit", "kept_mass", "shrinkage_renorm"}
+    spec_policies: list[str] = []
+    all_policies: list[str] = []
+    for m in manifests:
+        pol = str(m.get("routing_policy") or "").strip()
+        if pol not in valid:
+            continue
+        all_policies.append(pol)
+        role = str(m.get("cartridge_role") or "").lower()
+        dom = str(m.get("domain_id") or "").lower()
+        if role != "base_glue" and "base_glue" not in dom:
+            spec_policies.append(pol)
+    pool = spec_policies or all_policies
+    for pol in pool:
+        if pol != default_policy:
+            return pol
+    return pool[0] if pool else str(default_policy)
+
+
 def recommend_extraction_tier(
     p_mean_2d: np.ndarray,
     *,
     layer_offset: int = 4,
     target_mass: float = 0.80,
     static_k_budget: int = 512,
+    max_auto_k: int = 1024,
 ) -> dict[str, Any]:
     """Classify a domain's width/depth spread from its on-manifold router distribution into our 4-Tier Stack."""
     pm = np.maximum(np.asarray(p_mean_2d, dtype=np.float64), 0.0)
@@ -299,18 +330,36 @@ def recommend_extraction_tier(
     late_k = float(np.mean(k_arr[late_start:]))
     hourglass_ratio = early_k / max(late_k, 1.0)
 
+    rungs = (256, 384, 512, 768, 1024, 1536, 2048)
+    desired_k = int(round(0.75 * total_k_at_target))
+    rec_k = next((r for r in rungs if r >= desired_k), rungs[-1])
+    rec_k = max(256, min(rec_k, int(max_auto_k)))
+
     if total_k_at_target > 4 * int(static_k_budget) and hourglass_ratio >= 1.5:
-        tier, policy = "tier4_exact_dynamic_100pct", "shrinkage_renorm"
+        tier = "tier4_exact_dynamic_100pct"
+        rec_shards = max(2, min(12, math.ceil(total_k_at_target / 512.0)))
+        rec_cut = None
     elif total_k_at_target > 2 * int(static_k_budget):
-        tier, policy = "tier3_subcone_sharded", "shrinkage_renorm"
+        tier = "tier3_subcone_sharded"
+        rec_shards = max(2, min(12, math.ceil(total_k_at_target / 512.0)))
+        rec_cut = None
     elif late_k <= 0.65 * (static_k_budget / max(n_l, 1)) and early_k <= 1.2 * late_k:
-        tier, policy = "tier1_late_window", "zero_masked"
+        tier = "tier1_late_window"
+        rec_shards = 1
+        rec_cut = int(layer_offset + max(0, min(8, n_l // 4)))
     else:
-        tier, policy = "tier2_wavefront_quiver", "zero_masked"
+        tier = "tier2_wavefront_quiver"
+        rec_shards = 1
+        rec_cut = None
+
+    policy = "shrinkage_renorm" if total_k_at_target > 1.15 * int(static_k_budget) else "zero_masked"
 
     return {
         "recommended_tier": tier,
         "recommended_routing_policy": policy,
+        "recommended_k_total": int(rec_k),
+        "recommended_n_shards": int(rec_shards),
+        "recommended_layer_start_cut": rec_cut,
         "total_k_for_target_mass": total_k_at_target,
         "mean_k_early": round(early_k, 2),
         "mean_k_late": round(late_k, 2),

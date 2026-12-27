@@ -17,6 +17,7 @@ from loom.scry_moe.subcone_cli import shard_manifests_by_subcones
 from loom.scry_moe.wavefront_math import (
     quiver_conduit_bonus,
     recommend_extraction_tier,
+    resolve_mount_routing_policy,
     select_adaptive_mass_experts,
     select_layer_kept_mass_floor,
     shard_wide_pool_by_subcones,
@@ -126,30 +127,54 @@ class TestWavefrontUniversalExtraction(unittest.TestCase):
             self.assertEqual(len(rep["shards"]), 2)
             self.assertTrue((tpath / "out" / "subcone_shard_00.manifest.json").is_file())
 
+    def test_resolve_mount_routing_policy_specialist_precedence(self) -> None:
+        base_m = {"domain_id": "base_glue", "cartridge_role": "base_glue", "routing_policy": "zero_masked"}
+        spec_shrink = {"domain_id": "welsh_vocab", "routing_policy": "shrinkage_renorm"}
+        spec_zero = {"domain_id": "arabic_vocab", "routing_policy": "zero_masked"}
+        self.assertEqual(resolve_mount_routing_policy([base_m, spec_shrink]), "shrinkage_renorm")
+        self.assertEqual(resolve_mount_routing_policy([base_m, spec_zero]), "zero_masked")
+        self.assertEqual(resolve_mount_routing_policy([base_m]), "zero_masked")
+        self.assertEqual(resolve_mount_routing_policy([]), "zero_masked")
+
     def test_recommend_extraction_tier_four_regimes(self) -> None:
         # Tier 4: Hourglass spray (early wide >> late, total_k > 4 * budget)
         pm4 = np.full((12, 128), 1e-6)
         pm4[:4, :90] = 1.0 / 90
         pm4[4:, :40] = 1.0 / 40
-        r4 = recommend_extraction_tier(pm4, layer_offset=4, target_mass=0.80, static_k_budget=100)
+        r4 = recommend_extraction_tier(pm4, layer_offset=4, target_mass=0.80, static_k_budget=100, max_auto_k=1024)
         self.assertEqual(r4["recommended_tier"], "tier4_exact_dynamic_100pct")
         self.assertEqual(r4["recommended_routing_policy"], "shrinkage_renorm")
+        self.assertEqual(r4["recommended_k_total"], 512)
+        self.assertGreaterEqual(r4["recommended_n_shards"], 2)
 
         # Tier 1: Tight narrow lookup
         pm1 = np.full((12, 128), 1e-6)
         pm1[:, :4] = 0.25
         r1 = recommend_extraction_tier(pm1, layer_offset=4, target_mass=0.80, static_k_budget=512)
         self.assertEqual(r1["recommended_tier"], "tier1_late_window")
+        self.assertEqual(r1["recommended_k_total"], 256)
+        self.assertIsNotNone(r1["recommended_layer_start_cut"])
+
+        # Tier 3: Wide Welsh-like regime (total_k ~ 1100 at budget 512 -> auto-k 1024, shrinkage_renorm)
+        pm3 = np.full((36, 256), 1e-6)
+        pm3[:, :38] = 1.0 / 38
+        r3 = recommend_extraction_tier(pm3, layer_offset=4, target_mass=0.80, static_k_budget=512, max_auto_k=1024)
+        self.assertEqual(r3["recommended_tier"], "tier3_subcone_sharded")
+        self.assertEqual(r3["recommended_routing_policy"], "shrinkage_renorm")
+        self.assertIn(r3["recommended_k_total"], (768, 1024))
+        self.assertGreaterEqual(r3["recommended_n_shards"], 2)
 
     def test_cli_wavefront_and_subcone_parsers(self) -> None:
         ap = build_parser()
         a1 = ap.parse_args([
             "discover", "wavefront", "--atlas", "a.npz", "--core", "core",
             "--donor-dir", "donor", "--text-dir", "txt", "--out-manifest", "out.json",
-            "--domain-id", "demo", "--layer-start-cut", "12",
+            "--domain-id", "demo", "--layer-start-cut", "12", "--auto-k", "--max-k", "768",
         ])
         self.assertEqual(a1.discover_cmd, "wavefront")
         self.assertEqual(a1.layer_start_cut, 12)
+        self.assertTrue(a1.auto_k)
+        self.assertEqual(a1.max_k, 768)
 
         a2 = ap.parse_args([
             "discover", "shard-subcones", "--atlas", "a.npz",

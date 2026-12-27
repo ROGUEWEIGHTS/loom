@@ -100,6 +100,7 @@ def _run_wavefront_cli(args: argparse.Namespace) -> None:
         k_total=args.k_total, min_per_layer=args.min_per_layer, glue_quota=args.glue_quota,
         target_mass=args.target_mass, use_quiver=not args.no_quiver,
         adaptive_mass=args.adaptive_mass, layer_start_cut=args.layer_start_cut,
+        auto_k=args.auto_k, max_auto_k=args.max_k,
     )
     print(json.dumps(man["discovery_meta"], indent=2))
 
@@ -121,6 +122,8 @@ def add_wavefront_subcommands(discover_sub: Any) -> None:
     pw.add_argument("--no-quiver", action="store_true")
     pw.add_argument("--adaptive-mass", action="store_true")
     pw.add_argument("--layer-start-cut", type=int, default=None)
+    pw.add_argument("--auto-k", action="store_true", help="Automatically size k_total from tier_analysis (up to --max-k)")
+    pw.add_argument("--max-k", type=int, default=1024, help="Upper cap for --auto-k sizing (default 1024)")
     pw.set_defaults(func=_run_wavefront_cli)
 
     ps = discover_sub.add_parser("shard-subcones", help="Unsupervised DC-peeled sub-cone sharding of wide pools")

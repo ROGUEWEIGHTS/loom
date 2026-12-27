@@ -276,7 +276,7 @@ def pack_q4_cartridge_from_shards(
             "num_experts_per_layer": int(tcfg["num_experts"]),
             "top_k": int(tcfg["num_experts_per_tok"]),
         },
-        "routing_policy": "zero_masked",
+        "routing_policy": str(manifest_in.get("routing_policy", "zero_masked")),
         "expert_quantization": {"bits": int(bits), "group_size": int(group_size), "mode": "affine"},
         "weights_included": True,
         "weights_format": "safetensors",
