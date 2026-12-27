@@ -86,14 +86,15 @@ def sheaf_hodge_obstruction(
             x = int(parent[x])
         return x
 
-    f_rows, f_cols = np.nonzero(f_in & (f_w > 0.0))
-    for r, c in zip(f_rows.tolist(), f_cols.tolist()):
-        u = int(r)
-        v = int(local_id[int(f_dst[r, c])])
-        if v >= 0:
-            ru, rv = _find(u), _find(v)
-            if ru != rv:
-                parent[ru] = rv
+    for mask, nbrs in ((f_in & (f_w > 0.0), f_dst), (b_in & (b_w > 0.0), b_src)):
+        rows, cols = np.nonzero(mask)
+        for r, c in zip(rows.tolist(), cols.tolist()):
+            u = int(r)
+            v = int(local_id[int(nbrs[r, c])])
+            if v >= 0:
+                ru, rv = _find(u), _find(v)
+                if ru != rv:
+                    parent[ru] = rv
     roots = {_find(i) for i in range(m)}
     active_layers = int(np.unique(sel // int(n_experts)).size)
 

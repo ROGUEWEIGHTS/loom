@@ -54,6 +54,17 @@ class TestSheafCohomology(unittest.TestCase):
         self.assertEqual(info["hole_filled"]["betti0_components"], 1)
         self.assertEqual(info["greedy_baseline"]["betti0_components"], 3)
 
+        # Regression: backward-only internal edge in bwd_idx must also glue betti0_components symmetrically
+        fwd_empty = np.zeros((n_tot, k), dtype=np.float32)
+        bwd_only = np.zeros((n_tot, k), dtype=np.float32)
+        bwd_idx_only = np.zeros((n_tot, k), dtype=np.int32)
+        bwd_idx_only[4, 0], bwd_only[4, 0] = 0, 5.0
+        obs = sheaf_hodge_obstruction(
+            [0, 4], fwd_idx, fwd_empty, bwd_idx_only, bwd_only, n_layers=n_l, n_experts=n_e,
+        )
+        self.assertEqual(obs["betti0_components"], 1)
+        self.assertGreater(obs["internal_flow"], 0.0)
+
     def test_subspace_tamagawa_scale_distinguishes_aligned_vs_orthogonal_missing(self) -> None:
         # 2 active experts with equal router prob 0.5, only expert 0 kept.
         d, r = 16, 2
