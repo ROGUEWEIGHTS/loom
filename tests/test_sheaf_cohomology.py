@@ -133,6 +133,28 @@ class TestSheafCohomology(unittest.TestCase):
         self.assertAlmostEqual(float(reg_psd["gram_matrix"][0, 1]), 1.0 / np.sqrt(2.0), places=6)
         self.assertAlmostEqual(float(reg_psd["gram_matrix"][1, 2]), 0.0, places=6)
 
+    def test_grassmann_polar_regulator_is_immune_to_massive_activation_s4_outlier(self) -> None:
+        rng = np.random.default_rng(7)
+        d, r, n_e = 48, 2, 16
+        q, _ = np.linalg.qr(rng.standard_normal((d, n_e * r)))
+        u = q.reshape(d, n_e, r).transpose(1, 0, 2)
+        s = np.ones((n_e, r), dtype=np.float64)
+        # Inject one 50x massive-activation expert (50^4 = 6.25M weight under raw_hs!)
+        s[0, :] = 50.0
+        maps = {
+            "dom_a": {0: [0, 1, 2, 3, 4]},
+            "dom_b": {0: [0, 5, 6, 7, 8]},
+            "dom_c": {0: [9, 10, 11, 12, 13]},
+        }
+        reg_raw = cartridge_regulator_matrix(maps, {0: u}, {0: s}, rank_per_expert=2, normalize_mode="raw")
+        reg_pol = cartridge_regulator_matrix(maps, {0: u}, {0: s}, rank_per_expert=2, normalize_mode="grassmann_polar")
+        # Raw HS collapses dom_a/dom_b to ~1.0 (stackability < 0.10) due to shared outlier expert 0
+        self.assertGreater(reg_raw["gram_matrix"][0, 1], 0.99)
+        self.assertLess(reg_raw["stackability_index"], 0.10)
+        # Grassmannian Polar projector keeps exact 1/5 = 0.20 overlap and healthy stackability!
+        self.assertAlmostEqual(float(reg_pol["gram_matrix"][0, 1]), 0.20, places=4)
+        self.assertGreater(reg_pol["stackability_index"], 0.95)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,9 +73,10 @@ class RemoteRangeClient:
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._ssl_ctx = ssl.create_default_context()
-        self._tls = threading.local()
         self._lock = threading.Lock()
-        self._all_conns: list[http.client.HTTPConnection] = []
+        self._max_idle_per_host: int = 16
+        self._pool: dict[tuple[str, str, int | None], list[http.client.HTTPConnection]] = {}
+        self._live_conns: set[http.client.HTTPConnection] = set()
         self._hdr_cache: dict[str, tuple[int, dict[str, Any]]] = {}
         self._resolved_urls: dict[str, tuple[str, float]] = {}
         self.bytes_fetched: int = 0
@@ -86,43 +87,51 @@ class RemoteRangeClient:
         return f"{self.base_url}/{rel_clean}"
 
     def _get_conn(self, scheme: str, host: str, port: int | None) -> http.client.HTTPConnection:
-        conns: dict[tuple[str, str, int | None], http.client.HTTPConnection] = getattr(self._tls, "conns", None)
-        if conns is None:
-            conns = {}
-            self._tls.conns = conns
         key = (scheme, host, port)
-        conn = conns.get(key)
-        if conn is None:
-            if scheme == "https":
-                conn = http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._ssl_ctx)
-            else:
-                conn = http.client.HTTPConnection(host, port, timeout=self.timeout)
-            conns[key] = conn
-            with self._lock:
-                self._all_conns.append(conn)
+        with self._lock:
+            bucket = self._pool.get(key)
+            if bucket:
+                return bucket.pop()
+        if scheme == "https":
+            conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._ssl_ctx)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=self.timeout)
+        with self._lock:
+            self._live_conns.add(conn)
         return conn
+
+    def _return_conn(self, scheme: str, host: str, port: int | None, conn: http.client.HTTPConnection) -> None:
+        key = (scheme, host, port)
+        close_it = False
+        with self._lock:
+            bucket = self._pool.setdefault(key, [])
+            if len(bucket) < self._max_idle_per_host and conn in self._live_conns:
+                bucket.append(conn)
+            else:
+                self._live_conns.discard(conn)
+                close_it = True
+        if close_it:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _discard_conn(self, conn: http.client.HTTPConnection) -> None:
+        with self._lock:
+            self._live_conns.discard(conn)
+        try:
+            conn.close()
+        except Exception:
+            pass
 
     def close(self) -> None:
         with self._lock:
-            conns = list(self._all_conns)
-            self._all_conns.clear()
+            conns = list(self._live_conns)
+            self._live_conns.clear()
+            self._pool.clear()
         for c in conns:
             try:
                 c.close()
-            except Exception:
-                pass
-        tls_conns = getattr(self._tls, "conns", None)
-        if tls_conns:
-            tls_conns.clear()
-
-    def _drop_conn(self, scheme: str, host: str, port: int | None) -> None:
-        conns = getattr(self._tls, "conns", None)
-        if not conns:
-            return
-        conn = conns.pop((scheme, host, port), None)
-        if conn is not None:
-            try:
-                conn.close()
             except Exception:
                 pass
 
@@ -145,14 +154,16 @@ class RemoteRangeClient:
                 if int(resp.status) == 200 and max_200_bytes is not None:
                     cl = resp_hdrs.get("content-length")
                     if cl is not None and cl.isdigit() and int(cl) > max_200_bytes:
-                        self._drop_conn(scheme, host, port)
+                        self._discard_conn(conn)
                         raise RuntimeError(f"Server ignored Range header (HTTP 200, Content-Length={cl} > {max_200_bytes})")
                 body = resp.read()
                 if resp_hdrs.get("connection", "").lower() == "close":
-                    self._drop_conn(scheme, host, port)
+                    self._discard_conn(conn)
+                else:
+                    self._return_conn(scheme, host, port, conn)
                 return int(resp.status), resp_hdrs, body
             except (http.client.HTTPException, OSError):
-                self._drop_conn(scheme, host, port)
+                self._discard_conn(conn)
                 if tried_fresh:
                     raise
         raise RuntimeError(f"Unreachable HTTP error for {url}")

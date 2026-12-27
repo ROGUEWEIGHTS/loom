@@ -340,6 +340,26 @@ class TestRemoteStream(unittest.TestCase):
             finally:
                 s1.close(); s2.close()
 
+    def test_remote_fetch_many_ranges_bounds_connection_pool(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            repo.mkdir()
+            (repo / "blob.bin").write_bytes(bytes(range(256)) * 4)
+            srv = _RangeFixtureServer(repo)
+            from loom.pack.remote_http import RemoteRangeClient
+            client = RemoteRangeClient(srv.url)
+            try:
+                items = [(i, "blob.bin", i * 4, i * 4 + 3) for i in range(16)]
+                for _ in range(5):
+                    got = client.fetch_many_ranges(items, max_workers=6)
+                    self.assertEqual(len(got), 16)
+                # Repeated ThreadPoolExecutor batches must reuse pooled sockets instead of leaking FDs
+                self.assertLessEqual(len(client._live_conns), 6)
+            finally:
+                client.close()
+                self.assertEqual(len(client._live_conns), 0)
+                srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

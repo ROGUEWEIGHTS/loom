@@ -12,6 +12,24 @@ import numpy as np
 from loom.scry_moe.cartridge_algebra import _cart_layer_factor
 
 
+def _polar_orthonormal_basis(factor: np.ndarray, *, max_rank: int = 48, rel_tol: float = 1e-3) -> np.ndarray:
+    """Return orthonormal polar subspace basis Q (D, k) for Grassmannian projector P = Q Q^T."""
+    if factor.shape[1] == 0:
+        return np.zeros((factor.shape[0], 0), dtype=np.float64)
+    u, s, _ = np.linalg.svd(factor, full_matrices=False)
+    if s.size == 0 or s[0] <= 1e-12:
+        return np.zeros((factor.shape[0], 0), dtype=np.float64)
+    k = min(int(max_rank), max(1, int(np.sum(s >= float(rel_tol) * s[0]))))
+    return u[:, :k]
+
+
+def _normalize_expert_s_out(s_arr: np.ndarray) -> np.ndarray:
+    """Unit-normalize each expert's singular-value vector to immunize against massive-activation s^4 outliers."""
+    s = np.asarray(s_arr, dtype=np.float64)
+    norms = np.linalg.norm(s, axis=1, keepdims=True)
+    return np.divide(s, np.maximum(norms, 1e-12))
+
+
 def cartridge_regulator_matrix(
     cart_expert_maps: Mapping[str, Mapping[int, Sequence[int]]],
     atlas_u_out: Mapping[int, np.ndarray],
@@ -21,33 +39,43 @@ def cartridge_regulator_matrix(
     rank_per_expert: int = 4,
     max_rank: int = 48,
     ridge: float = 1e-6,
+    normalize_mode: str = "grassmann_polar",
 ) -> dict[str, Any]:
     """Compute the m x m zero-data PSD Cartridge Regulator Gram matrix over direct-sum layer space.
 
-    For each cartridge `i`, embeds its per-layer factors `F_{i,l}` into the common direct-sum Hilbert
-    space `v_i = (+) _l vec(F_{i,l} F_{i,l}^T)` (zero block on absent layers), normalizes `x_i = v_i / ||v_i||_2`,
-    and forms `G = X^T X` via exact Frobenius inner products `K_ij = sum_l ||F_{i,l}^T F_{j,l}||_F^2`,
-    guaranteed positive semidefinite for any layer subsets.
+    `normalize_mode`:
+    - `'grassmann_polar'` (default): unit-normalizes each expert's `s_out`, forms layer orthonormal
+      projectors `P_{i,l} = Q_{i,l} Q_{i,l}^T`, and averages layer-normalized Grassmannian overlaps
+      `Tr(P_{i,l} P_{j,l}) / sqrt(r_i r_j)`. Immune to 40-90x massive-activation `s^4` outliers (397B).
+    - `'expert_unit'`: unit-normalizes per-expert `s_out` before `||F_{i,l}^T F_{j,l}||_F^2`.
+    - `'raw'`: unnormalized Hilbert-Schmidt `sum_l ||F_{i,l}^T F_{j,l}||_F^2` (legacy).
     """
     if float(ridge) <= 0.0:
         raise ValueError(f"ridge must be > 0, got {ridge}")
+    if normalize_mode not in ("grassmann_polar", "expert_unit", "raw"):
+        raise ValueError(f"Unsupported normalize_mode {normalize_mode!r}")
     names = sorted(cart_expert_maps.keys())
     m = len(names)
     layers = sorted(int(l) for l in atlas_u_out.keys())
     base_sets = {int(l): {int(e) for e in base_expert_map.get(l, ())} for l in layers} if base_expert_map else {}
 
     factors: dict[tuple[str, int], np.ndarray] = {}
-    for name in names:
-        emap = cart_expert_maps[name]
-        for l in layers:
+    for l in layers:
+        s_eff = atlas_s_out[l] if normalize_mode == "raw" else _normalize_expert_s_out(atlas_s_out[l])
+        for name in names:
+            emap = cart_expert_maps[name]
             eids = sorted({int(e) for e in emap.get(l, ())} - base_sets.get(l, set()))
-            factors[(name, l)] = _cart_layer_factor(
-                atlas_u_out[l], atlas_s_out[l], eids, rank_per_expert=rank_per_expert, max_rank=max_rank
+            fac = _cart_layer_factor(
+                atlas_u_out[l], s_eff, eids, rank_per_expert=rank_per_expert, max_rank=max_rank
             )
+            if normalize_mode == "grassmann_polar":
+                fac = _polar_orthonormal_basis(fac, max_rank=max_rank)
+            factors[(name, l)] = fac
 
     k_mat = np.zeros((m, m), dtype=np.float64)
     for l in layers:
         fl = [factors[(n, l)] for n in names]
+        loc = np.zeros((m, m), dtype=np.float64)
         for i in range(m):
             fi = fl[i]
             if fi.shape[1] == 0:
@@ -58,9 +86,20 @@ def cartridge_regulator_matrix(
                     continue
                 cross = fi.T @ fj
                 val = float(np.sum(cross * cross))
-                k_mat[i, j] += val
-                if i != j:
-                    k_mat[j, i] += val
+                loc[i, j] = loc[j, i] = val
+        if normalize_mode == "grassmann_polar":
+            ln = np.sqrt(np.maximum(np.diag(loc), 0.0))
+            for i in range(m):
+                if ln[i] <= 0.0:
+                    continue
+                for j in range(i, m):
+                    if ln[j] > 0.0:
+                        v = loc[i, j] / (ln[i] * ln[j])
+                        k_mat[i, j] += v
+                        if i != j:
+                            k_mat[j, i] += v
+        else:
+            k_mat += loc
 
     diag = np.diag(k_mat)
     norms = np.sqrt(np.maximum(diag, 0.0))
@@ -85,6 +124,7 @@ def cartridge_regulator_matrix(
 
     return {
         "names": names,
+        "normalize_mode": normalize_mode,
         "gram_matrix": gram,
         "eigenvalues": eigs,
         "eigenvectors": evecs,
