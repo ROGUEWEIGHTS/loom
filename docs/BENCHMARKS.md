@@ -10,7 +10,7 @@ Every `.loomcart/` manifest declares its exact `discovery_mechanism` enum (`loom
 
 | `discovery_mechanism` | Input & Compute | Proven Behavior |
 |---|---|---|
-| **`static_scry_3d_dc`** | **0 prompts, 0 text, 0 forward passes.** Gauge-invariant 3D sketches + DC-cleaned `A_rw_dc` + `A_cf_dc` (+ optional Hodge $H^1$ hole-filling). | Zero-prompt Base-Glue (`180.3` PPL, beating 22-prompt empirical `180.7`); 397B Hodge $H^1$ Base-Glue cuts Prose PPL **`-27.2%` (`607 → 442`)**; blind communities (`Qwen4 Q=0.652`, `Gemma-4 Q=0.629`, `SU-01 Q=0.770`). |
+| **`static_scry_3d_dc`** | **0 prompts, 0 text, 0 forward passes.** Gauge-invariant 3D sketches + DC-cleaned `A_rw_dc` + `A_cf_dc` (+ optional Hodge-inspired graph-flow bridge hole-filling). | Zero-prompt Base-Glue (`180.3` PPL, beating 22-prompt empirical `180.7`); 397B Hodge-flow Base-Glue cuts Prose PPL **`-21.2%`** (`zero_masked`, `607 → 479`) / **`-19.8%`** (`sym015`, `551 → 442`) / **`-27.2%`** combined; blind communities (`Qwen4 Q=0.652`, `Gemma-4 Q=0.629`, `SU-01 Q=0.770`). |
 | **`wavefront_scry_3d`** | **Unstructured raw `.txt` prose only** (`0` Q&A templates, `0` full-donor loads). Layer-by-layer `os.pread` wavefront + Quiver Conduits + Unsupervised `Simplex^2` token weighting + Base-Glue exclusion + symmetric `shrinkage_renorm(0.15)`. | **Welsh (`N=20` BF16):** **`17/20` (`85%`)**, matching the `100%` dynamic oracle ceiling (`16–17/20`). **Paper #2 `N=80` (zero tuning):** **`45/80` (`56.2%`, `24:0`, `p=1.2e-7`)**, beating full-35B `prompt_rms` (`38/80`). **397B `N=36`:** **`19/36` native (`19:0`, `p=3.8e-6`)**, **`18/36` `tok0` (`21/36` string, `8:0`)** Co-Proc. |
 | **`manifold_scry_3d`** | Unstructured raw `.txt` on standalone `2.84 GB` `LoomCore` OS + static `scry` atlas (`0` donor forwards). | `67.4%` 6-domain mean vs `54.9%` router-only (`+12.5 pp`; `hard_mult_2x2` `87.5%` vs `25.0%`); Paper #2 `N=120` significant over Host (`p=0.0127`) & ctrl (`p=0.0118`). |
 | **`prompt_rms_baseline`** | 24 hand-crafted Q&A probes forward through the **full 35B donor** *(explicit comparator only)*. | Beaten by `wavefront_scry_3d` BF16 on Paper #2 `N=80` (`45/80` vs `38/80`) and beaten by `manifold_scry_3d` on true zero-shot generation (`4/6` vs `3/6`) and collateral PPL (`142.6` vs `151.5`). |
@@ -49,9 +49,12 @@ Every `.loomcart/` manifest declares its exact `discovery_mechanism` enum (`loom
 
 All weights streamed directly off Hugging Face (`49–61 MB/s`, `28.69 GB` peak MLX RAM, `0` answer collisions across `12` Pharma/OrgChem + `12` Linux Kernel/eBPF + `12` Frontier ML Math):
 
-### 3.1 Pure Zero-Data Hodge $H^1$ Base-Glue (`k=1,536` vs `k=1,536`, `0` Prompts)
+### 3.1 Pure Zero-Data Hodge-Inspired Graph-Flow Base-Glue (`k=1,536` vs `k=1,536`, `0` Prompts)
 - Un-glued `s2_dc_static_glue` (`zero_masked` / `sym015`): Standalone 397B Prose PPL = **`607.11` / `551.01`**
-- **Hodge $H^1$-Glued `hodge_h1_k1536` (`χ = +0.232`, `zero_masked` / `sym015`):** Prose PPL = **`478.60` (`-21.2%`) / `441.74` (`-27.2%`)**
+- **Hodge-flow glued `hodge_h1_k1536` (`χ = +0.232`, graph-flow bridge heuristic):**
+  - Controlled under `zero_masked`: `607.11 → 478.60` (**`-21.2%`**)
+  - Controlled under `sym015`: `551.01 → 441.74` (**`-19.8%`**)
+  - Combined `Hodge-flow + sym015` vs un-glued `zero_masked`: `607.11 → 441.74` (**`-27.2%`**)
 
 ### 3.2 Native `5.52 GB` `LoomCore-397B` & Zero-Key `Qwen3.5-4B + 397B` Co-Processor (`N=36`)
 
