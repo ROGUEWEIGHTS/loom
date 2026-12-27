@@ -17,13 +17,19 @@ PROJS = ("gate_proj", "up_proj", "down_proj")
 ATTRS = ("weight", "scales", "biases")
 
 
-def _normalize_expert_map(raw: Mapping[Any, Sequence[int]]) -> dict[int, list[int]]:
+def _ordered_expert_map(raw: Mapping[Any, Sequence[int]]) -> dict[int, list[int]]:
     out: dict[int, list[int]] = {}
     for k, v in raw.items():
-        ids = sorted({int(e) for e in v})
+        ids = [int(e) for e in v]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"Duplicate expert IDs in layer {k}: {ids}")
         if ids:
             out[int(k)] = ids
-    return dict(sorted(out.items()))
+    return out
+
+
+def _normalize_expert_map(raw: Mapping[Any, Sequence[int]]) -> dict[int, list[int]]:
+    return {li: sorted(ids) for li, ids in sorted(_ordered_expert_map(raw).items())}
 
 
 def _to_pair_set(emap: Mapping[int, Sequence[int]]) -> set[tuple[int, int]]:
@@ -151,6 +157,15 @@ def resolve_delta_dependencies(
             parent_dir = pref if pref.is_absolute() else (cd.parent / pref)
             if not (parent_dir / "manifest.json").is_file():
                 raise FileNotFoundError(f"Delta cartridge {cd.name} requires missing base_glue {parent_dir}")
+            want_sha = m.get("delta_base_sha256")
+            if want_sha and sha256_file(parent_dir / "manifest.json") != str(want_sha):
+                raise ValueError(f"Delta {cd.name} delta_base_sha256 mismatch against {parent_dir / 'manifest.json'}")
+            parent_m = load_m(parent_dir)
+            if m.get("base_expert_map"):
+                pmap = _normalize_expert_map(parent_m.get("expert_map", {}))
+                for l_k, eids in _normalize_expert_map(m["base_expert_map"]).items():
+                    if not set(eids).issubset(set(pmap.get(l_k, []))):
+                        raise ValueError(f"Delta {cd.name} references L{l_k} experts missing from {parent_dir.name}")
             _visit(parent_dir)
             _merge_allowed(parent_dir.resolve(), m.get("base_expert_map"))
         visiting.remove(rp)
@@ -223,7 +238,7 @@ def _extract_raw_slices(
     if not sf_path.is_file():
         raise FileNotFoundError(f"Expected experts.safetensors in {cart_dir}")
     hdr, data_start = _read_safetensors_header(sf_path)
-    src_emap = _normalize_expert_map(manifest["expert_map"])
+    src_emap = _ordered_expert_map(manifest["expert_map"])
     out: dict[str, tuple[str, list[int], bytes]] = {}
     for li, target_ids in sorted(keep_map.items()):
         pos_by_id = {eid: pos for pos, eid in enumerate(src_emap[li])}
@@ -240,12 +255,11 @@ def _concat_layer_slices(
     sources: Sequence[tuple[Path, Mapping[str, Any], Mapping[int, list[int]]]],
     target_map: Mapping[int, Sequence[int]],
 ) -> dict[str, tuple[str, list[int], bytes]]:
-    owner: dict[tuple[int, int], tuple[Path, int]] = {}
+    owners: dict[tuple[int, int], list[tuple[Path, int]]] = defaultdict(list)
     for cdir, _, emap in sources:
         for li, eids in emap.items():
             for pos, eid in enumerate(eids):
-                owner.setdefault((li, eid), (cdir, pos))
-
+                owners[(li, eid)].append((cdir, pos))
     hdr_cache: dict[Path, tuple[dict[str, Any], int]] = {}
     out: dict[str, tuple[str, list[int], bytes]] = {}
     for li, eids in sorted(target_map.items()):
@@ -254,16 +268,24 @@ def _concat_layer_slices(
                 tk = f"L{li}_{proj}_{attr}"
                 chunks, dtype_out, tail_shape = [], None, None
                 for eid in eids:
-                    cdir, pos = owner[(li, eid)]
-                    sf = cdir / "experts.safetensors"
-                    if sf not in hdr_cache:
-                        hdr_cache[sf] = _read_safetensors_header(sf)
-                    hdr, dstart = hdr_cache[sf]
-                    if tk not in hdr:
-                        continue
-                    dt, sh, raw = _slice_safetensors_rows(sf, hdr, dstart, tk, [pos])
-                    dtype_out, tail_shape = dt, sh[1:]
-                    chunks.append(raw)
+                    ref: tuple[str, list[int], bytes] | None = None
+                    for cdir, pos in owners[(li, eid)]:
+                        sf = cdir / "experts.safetensors"
+                        if sf not in hdr_cache:
+                            hdr_cache[sf] = _read_safetensors_header(sf)
+                        hdr, dstart = hdr_cache[sf]
+                        if tk not in hdr:
+                            if ref is not None:
+                                raise ValueError(f"Tensor {tk} missing in {cdir.name} for shared expert {eid}")
+                            continue
+                        row = _slice_safetensors_rows(sf, hdr, dstart, tk, [pos])
+                        if ref is None:
+                            ref = row
+                        elif row != ref:
+                            raise ValueError(f"Byte mismatch on shared expert L{li}E{eid} ({tk}) in {cdir.name}")
+                    if ref is not None:
+                        dtype_out, tail_shape = ref[0], ref[1][1:]
+                        chunks.append(ref[2])
                 if chunks and dtype_out is not None and tail_shape is not None:
                     out[tk] = (dtype_out, [len(chunks), *tail_shape], b"".join(chunks))
     return out
@@ -279,39 +301,49 @@ def pack_base_and_delta_cartridges(
     base_mechanism: str | None = None,
 ) -> dict[str, Any]:
     """Factor packed Q4 safetensors cartridges into one shared base_glue + lossless per-domain deltas."""
+    if not cart_dirs:
+        raise ValueError("pack_base_and_delta_cartridges requires at least one cartridge directory")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     sources: list[tuple[Path, dict[str, Any], dict[int, list[int]]]] = []
     expert_maps: dict[str, dict[int, list[int]]] = {}
-    q_spec: dict[str, Any] | None = None
+    _unset = object()
+    q_spec: Any = _unset
+    donor_ref: Any = _unset
 
     for cd in sorted(Path(p) for p in cart_dirs):
         m = json.loads((cd / "manifest.json").read_text())
         if not m.get("weights_included", False):
             raise ValueError(f"Cartridge {cd} has no weights_included")
         validate_discovery_mechanism(m)
-        eq = m.get("expert_quantization")
-        if q_spec is None:
-            q_spec = eq
-        elif q_spec != eq:
-            raise ValueError(f"Mixed expert_quantization across cartridges: {q_spec} vs {eq}")
-        emap = _normalize_expert_map(m["expert_map"])
-        sources.append((cd, m, emap))
-        expert_maps[str(m["domain_id"])] = emap
+        dom_id = str(m["domain_id"])
+        if dom_id in expert_maps:
+            raise ValueError(f"Duplicate domain_id {dom_id!r} in pack_base_and_delta_cartridges")
+        eq, dnr = m.get("expert_quantization"), m.get("donor")
+        if q_spec is _unset:
+            q_spec, donor_ref = eq, dnr
+        elif q_spec != eq or donor_ref != dnr:
+            raise ValueError(f"Mixed donor or expert_quantization across cartridges in {cd.name}")
+        raw_emap = _ordered_expert_map(m["expert_map"])
+        sources.append((cd, m, raw_emap))
+        expert_maps[dom_id] = {li: sorted(ids) for li, ids in sorted(raw_emap.items())}
 
-    fixed_base_map = None
     if base_glue_cart is not None:
         bg_dir = Path(base_glue_cart)
         bg_m = json.loads((bg_dir / "manifest.json").read_text())
         validate_discovery_mechanism(bg_m)
-        fixed_base_map = _normalize_expert_map(bg_m["expert_map"])
+        if bg_m.get("expert_quantization") != q_spec or bg_m.get("donor") != donor_ref:
+            raise ValueError("base_glue_cart donor or expert_quantization does not match source cartridges")
+        fixed_base_raw = _ordered_expert_map(bg_m["expert_map"])
+        fixed_base_map = {li: sorted(ids) for li, ids in sorted(fixed_base_raw.items())}
+        base_map, base_refs, delta_maps = compute_base_and_deltas(expert_maps, fixed_base_map=fixed_base_map)
+        # Verify byte-identical shared rows between fixed base_glue_cart and all source cartridges.
+        _concat_layer_slices([(bg_dir, bg_m, fixed_base_raw), *sources], base_map)
         base_name = bg_dir.name
         base_dir = out_dir / base_name
         if not base_dir.exists():
             shutil.copytree(bg_dir, base_dir)
-        base_sf = base_dir / "experts.safetensors"
-        base_man_path = base_dir / "manifest.json"
-        base_map, base_refs, delta_maps = compute_base_and_deltas(expert_maps, fixed_base_map=fixed_base_map)
+        base_sf, base_man_path = base_dir / "experts.safetensors", base_dir / "manifest.json"
         base_k = sum(len(v) for v in base_map.values())
     else:
         base_map, base_refs, delta_maps = compute_base_and_deltas(expert_maps, min_freq=min_freq)
@@ -324,21 +356,14 @@ def pack_base_and_delta_cartridges(
         if bg_mech not in VALID_DISCOVERY_MECHANISMS:
             raise ValueError(f"Invalid base_mechanism={bg_mech!r}")
         base_manifest = {
-            "schema_version": SCHEMA_VERSION,
-            "kind": "loomcart",
-            "cartridge_role": "base_glue",
-            "domain_id": "base_glue",
-            "discovery_mechanism": bg_mech,
-            "category": "shared_glue",
+            "schema_version": SCHEMA_VERSION, "kind": "loomcart", "cartridge_role": "base_glue",
+            "domain_id": "base_glue", "discovery_mechanism": bg_mech, "category": "shared_glue",
             "description": f"Shared experts occurring in >= {min_freq} of {len(sources)} cartridges",
-            "donor": sources[0][1]["donor"],
-            "routing_policy": str(sources[0][1].get("routing_policy", "zero_masked")),
-            "expert_quantization": q_spec,
-            "weights_included": True,
+            "donor": donor_ref, "routing_policy": str(sources[0][1].get("routing_policy", "zero_masked")),
+            "expert_quantization": q_spec, "weights_included": True,
             "pruning": {"discovery_mechanism": bg_mech, "min_freq": int(min_freq), "k_kept": base_k},
-            "expert_map": {str(k): v for k, v in base_map.items()},
-            "control_map": {},
-            "leakage_audit": {"probe_eval_overlap": 0},
+            "expert_map": {str(k): v for k, v in base_map.items()}, "control_map": {},
+            "leakage_audit": {"status": "unmeasured", "zero_leakage_checked": False},
             "files": {"experts.safetensors": {"sha256": sha256_file(base_sf), "bytes": int(base_sf.stat().st_size)}},
         }
         base_man_path = base_dir / "manifest.json"
@@ -354,23 +379,18 @@ def pack_base_and_delta_cartridges(
         d_sf = d_dir / "experts.safetensors"
         _write_safetensors_raw(d_sf, _extract_raw_slices(cdir, man, dmap))
         d_k, b_ref_k = sum(len(v) for v in dmap.values()), sum(len(v) for v in bref.values())
-        d_man = dict(man)
-        d_man["schema_version"] = SCHEMA_VERSION
-        d_man["cartridge_role"] = "delta"
-        d_man["delta_of"] = base_name
-        d_man["delta_base_sha256"] = base_man_sha
-        d_man["base_expert_map"] = {str(k): v for k, v in bref.items()}
-        d_man["expert_map"] = {str(k): v for k, v in dmap.items()}
-        d_man["pruning"] = {**dict(man.get("pruning", {})), "delta_k_kept": d_k, "base_k_ref": b_ref_k, "base_k_shared": base_k}
-        d_man["files"] = {"experts.safetensors": {"sha256": sha256_file(d_sf), "bytes": int(d_sf.stat().st_size)}}
+        d_man = {
+            **man, "schema_version": SCHEMA_VERSION, "cartridge_role": "delta",
+            "delta_of": base_name, "delta_base_sha256": base_man_sha,
+            "base_expert_map": {str(k): v for k, v in bref.items()},
+            "expert_map": {str(k): v for k, v in dmap.items()},
+            "pruning": {**dict(man.get("pruning", {})), "delta_k_kept": d_k, "base_k_ref": b_ref_k, "base_k_shared": base_k},
+            "files": {"experts.safetensors": {"sha256": sha256_file(d_sf), "bytes": int(d_sf.stat().st_size)}},
+        }
         (d_dir / "manifest.json").write_text(json.dumps(d_man, indent=2) + "\n")
         delta_summaries[dom] = {
             "delta_k": d_k, "base_ref_k": b_ref_k,
             "src_mb": round((cdir / "experts.safetensors").stat().st_size / 1e6, 1),
             "delta_mb": round(d_sf.stat().st_size / 1e6, 1),
         }
-    return {
-        "min_freq": int(min_freq), "base_name": base_name,
-        "base_k": base_k, "base_mb": round(base_sf.stat().st_size / 1e6, 1),
-        "deltas": delta_summaries,
-    }
+    return {"min_freq": int(min_freq), "base_name": base_name, "base_k": base_k, "base_mb": round(base_sf.stat().st_size / 1e6, 1), "deltas": delta_summaries}

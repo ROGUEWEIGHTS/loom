@@ -189,6 +189,34 @@ class TestPackSchemaBridgeDelta(unittest.TestCase):
                 merged_rows.update(_read_rows(d_dir))
                 self.assertEqual(merged_rows, orig_rows)
 
+            # Tampering base_glue/manifest.json must fail delta_base_sha256 check in resolve_delta_dependencies
+            bm_p = base_dir / "manifest.json"
+            bm_orig = bm_p.read_text()
+            bm_p.write_text(bm_orig + " ")
+            with self.assertRaises(ValueError):
+                resolve_delta_dependencies([d_ar])
+            bm_p.write_text(bm_orig)
+
+            # Unsorted expert_map order must slice physical rows accurately, and diverging shared bytes must fail
+            uns_dir = _mk_synthetic_cart(src_root, "unsorted.loomcart", "welsh", {4: [99, 1, 2]})
+            rep_u = pack_base_and_delta_cartridges([cdirs[0], uns_dir], Path(td) / "dst_uns", min_freq=2)
+            self.assertEqual(_read_rows(Path(td) / "dst_uns" / "unsorted.loomcart"), {k: v for k, v in _read_rows(uns_dir).items() if k[3] == 99})
+            self.assertEqual(rep_u["base_k"], 2)
+
+            # Duplicate domain_id must fail
+            dup_dir = _mk_synthetic_cart(src_root, "dup.loomcart", "swahili", {4: [1, 2]})
+            with self.assertRaises(ValueError):
+                pack_base_and_delta_cartridges([cdirs[0], dup_dir], Path(td) / "dst_dup", min_freq=2)
+
+            # Mismatched shared row bytes across sources must fail
+            bad_dir = _mk_synthetic_cart(src_root, "bad_bytes.loomcart", "greek", {4: [1, 2]})
+            sf_b = bad_dir / "experts.safetensors"
+            raw_b = bytearray(sf_b.read_bytes())
+            raw_b[-1] ^= 0xFF
+            sf_b.write_bytes(bytes(raw_b))
+            with self.assertRaises(ValueError):
+                pack_base_and_delta_cartridges([cdirs[0], bad_dir], Path(td) / "dst_bad", min_freq=2)
+
     def test_bridge_alignment_and_scaled_fp16_loomkey(self):
         class _FakeTok:
             def __init__(self, pieces):
