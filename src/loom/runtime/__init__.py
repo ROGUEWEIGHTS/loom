@@ -40,6 +40,14 @@ from loom.runtime.pager import (
     apply_scry_lookahead,
     select_prompt_compiled_experts,
 )
+from loom.runtime.equivariant_bsd_gate import (
+    PositiveLaplaceGate,
+    build_isotypical_router,
+    neural_sha_defect,
+    score_isotypical_router_mass,
+    strong_bsd_alpha,
+    subspace_period_gain,
+)
 from loom.runtime.qwen35_engine import (
     Qwen35LoomRuntime,
     collect_cartridge_provenance,
@@ -68,6 +76,7 @@ __all__ = [
     "PageCandidate",
     "PageDecision",
     "PageEvent",
+    "PositiveLaplaceGate",
     "PromptCompiledExpertPager",
     "Qwen35LoomRuntime",
     "RawSafetensorsExpertStore",
@@ -75,11 +84,13 @@ __all__ = [
     "SLOT_SPECS",
     "ShowcasePrompt",
     "apply_scry_lookahead",
+    "build_isotypical_router",
     "collect_cartridge_provenance",
     "default_loom_dir",
     "detect_core_arch",
     "discover_loom_assets",
     "ensure_ready",
+    "neural_sha_defect",
     "parse_chat_request",
     "pull_cartridges",
     "pull_core",
@@ -87,8 +98,11 @@ __all__ = [
     "recommend_prompt",
     "resolve_cartridge_chain",
     "resolve_cartridge_specs",
+    "score_isotypical_router_mass",
     "score_zeroshot_item",
     "select_prompt_compiled_experts",
+    "strong_bsd_alpha",
+    "subspace_period_gain",
     "summarize_dissociation",
     "topk_to_flat_mass",
 ]
