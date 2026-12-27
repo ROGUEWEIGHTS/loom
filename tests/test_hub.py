@@ -55,12 +55,12 @@ def _write_key(dst: Path) -> None:
     )
 
 
-def _write_cart(dst: Path, *, domain_id: str, legacy: bool, is_ctrl: bool = False, bad_mech: bool = False) -> None:
+def _write_cart(dst: Path, *, domain_id: str, comparator: bool, is_ctrl: bool = False, bad_mech: bool = False) -> None:
     dst.mkdir(parents=True, exist_ok=True)
     blob = dst / "experts.safetensors"
     blob.write_bytes(f"{domain_id}-{'ctrl' if is_ctrl else 'main'}".encode())
     manifest: dict = {
-        "schema_version": "0.1" if legacy else "0.2",
+        "schema_version": "1.0",
         "kind": "loomcart",
         "domain_id": domain_id,
         "donor": {"id": "qwen4_35b_biq4triq2"},
@@ -72,10 +72,15 @@ def _write_cart(dst: Path, *, domain_id: str, legacy: bool, is_ctrl: bool = Fals
         "control_map": {"4": [3, 4]},
         "files": {"experts.safetensors": {"sha256": sha256_file(blob), "bytes": blob.stat().st_size}},
     }
-    if legacy or bad_mech:
+    if bad_mech:
         manifest["pruning"]["method"] = "dual_phase_scry"
     else:
-        mech = "static_scry_3d_dc" if "base_glue" in domain_id else "manifold_scry_3d"
+        if is_ctrl:
+            mech = "random_ctrl"
+        elif comparator:
+            mech = "prompt_rms_baseline"
+        else:
+            mech = "static_scry_3d_dc" if "base_glue" in domain_id else "manifold_scry_3d"
         manifest["discovery_mechanism"] = mech
         manifest["pruning"]["discovery_mechanism"] = mech
     (dst / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -93,10 +98,11 @@ class TestHubPull(unittest.TestCase):
         self.assertEqual([s.domain_id for s in specs], list(LEGACY_CARTRIDGE_DOMAINS))
         self.assertTrue(all(not s.is_scry and s.has_ctrl and s.local_subdir == "cartridges_q4" for s in specs))
 
-        # Starter and chimera bundles
+        # Starter defaults to Charter-pure scry (Base-Glue + Swahili)
         starter = resolve_cartridge_specs(["starter"])
-        self.assertEqual([s.domain_id for s in starter], ["swahili_vocab"])
-        self.assertEqual(starter[0].remote_dir, "swahili_vocab__qwen4_35b_biq4triq2__L04__k512.loomcart")
+        self.assertEqual([s.domain_id for s in starter], ["static_base_glue_dc_rwcf", "swahili_vocab"])
+        self.assertTrue(all(s.is_scry and s.local_subdir == "cartridges_scry_q4" for s in starter))
+        self.assertEqual(starter[1].remote_dir, SCRY_CARTRIDGE_DIRS["swahili_vocab"])
 
         chimera = resolve_cartridge_specs(["chimera"])
         self.assertEqual(len(chimera), 8)
@@ -135,8 +141,8 @@ class TestHubPull(unittest.TestCase):
                     is_ctrl = dirname.endswith(".ctrl")
                     base = dirname[:-5] if is_ctrl else dirname
                     dom = base.split("__")[0]
-                    legacy = "__qwen4_35b_biq4triq2__" in base
-                    _write_cart(dst / dirname, domain_id=dom, legacy=legacy, is_ctrl=is_ctrl)
+                    comparator = "__qwen4_35b_biq4triq2__" in base
+                    _write_cart(dst / dirname, domain_id=dom, comparator=comparator, is_ctrl=is_ctrl)
             return local_dir
 
         fake_mod = types.SimpleNamespace(snapshot_download=fake_snapshot_download)
@@ -145,12 +151,13 @@ class TestHubPull(unittest.TestCase):
             res = ensure_ready(host_key="olmo2_1b", bundle="starter", loom_dir=root)
             self.assertTrue((res["core_dir"] / "manifest.json").is_file())
             self.assertTrue((res["key_dir"] / "manifest.json").is_file())
-            self.assertEqual(len(res["cart_dirs"]), 1)
-            ctrl_dir = res["cart_dirs"][0].parent / f"{res['cart_dirs'][0].name}.ctrl"
-            self.assertTrue(ctrl_dir.is_dir())
+            self.assertEqual(len(res["cart_dirs"]), 2)
+            self.assertEqual(res["cart_dirs"][0].parent.name, "cartridges_scry_q4")
 
-            # Pull hex + scry base-glue and verify LOOM_HOME discovery & slot 7 fallback
-            pull_cartridges(["hex", "base-glue"], loom_dir=root)
+            # Pull hex comparator (with strict .ctrl verification) and verify LOOM_HOME discovery & slot 7 fallback
+            hex_paths = pull_cartridges(["hex"], loom_dir=root)
+            ctrl_dir = hex_paths[0].parent / f"{hex_paths[0].name}.ctrl"
+            self.assertTrue(ctrl_dir.is_dir())
             assets = discover_loom_assets(root, host_key="olmo2_1b")
             self.assertEqual(assets["core_dir"], res["core_dir"])
             self.assertEqual(assets["key_dir"], res["key_dir"])
@@ -176,7 +183,7 @@ class TestHubPull(unittest.TestCase):
             dst = Path(local_dir)
             assert allow_patterns is not None
             dirname = allow_patterns[0].split("/")[0]
-            _write_cart(dst / dirname, domain_id="swahili_vocab", legacy=False, bad_mech=True)
+            _write_cart(dst / dirname, domain_id="swahili_vocab", comparator=False, bad_mech=True)
             return local_dir
 
         with tempfile.TemporaryDirectory() as td:
@@ -184,6 +191,8 @@ class TestHubPull(unittest.TestCase):
             with patch.dict(sys.modules, {"huggingface_hub": types.SimpleNamespace(snapshot_download=bad_sha_download)}):
                 with self.assertRaises(ValueError):
                     pull_core(loom_dir=root, verify_sha=True)
+                with self.assertRaises(ValueError):
+                    pull_core(variant="q4", loom_dir=root)
             with patch.dict(sys.modules, {"huggingface_hub": types.SimpleNamespace(snapshot_download=bad_mech_download)}):
                 with self.assertRaises(ValueError):
                     pull_cartridges(["swahili"], prefer_scry=True, loom_dir=root, verify_sha=True)

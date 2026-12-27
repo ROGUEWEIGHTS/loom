@@ -109,6 +109,13 @@ class TestPackSchemaBridgeDelta(unittest.TestCase):
             m = validate_package(cdir)
             self.assertEqual(m["discovery_mechanism"], "static_scry_3d_dc")
 
+            # Multi-donor routing policies documented in SPEC.md must validate cleanly
+            for pol in ("zero_masked", "renorm_if_hit", "kept_mass"):
+                m_copy = json.loads((cdir / "manifest.json").read_text())
+                m_copy["routing_policy"] = pol
+                (cdir / "manifest.json").write_text(json.dumps(m_copy, indent=2) + "\n")
+                self.assertEqual(validate_package(cdir)["routing_policy"], pol)
+
             # Tamper with binary payload -> SHA-256 mismatch
             sf = cdir / "experts.safetensors"
             data = bytearray(sf.read_bytes())

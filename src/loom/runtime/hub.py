@@ -17,7 +17,7 @@ DEFAULT_HF_ORG = os.environ.get("LOOM_HF_ORG", "RogueWeights")
 
 LEGACY_CART_TEMPLATE = "{domain_id}__qwen4_35b_biq4triq2__L04__k512.loomcart"
 
-# Published v0.2 scry cartridges (strict discovery_mechanism: static_scry_3d* / manifold_scry_3d)
+# Published scry cartridges (strict discovery_mechanism: static_scry_3d* / manifold_scry_3d)
 SCRY_CARTRIDGE_DIRS: dict[str, str] = {
     "static_base_glue_dc_rwcf": "static_base_glue_dc_rwcf__qwen4_L04.loomcart",
     "swahili_vocab": "swahili_vocab__manifold_scry_3d__L04__k512.loomcart",
@@ -30,8 +30,8 @@ SCRY_CARTRIDGE_DIRS: dict[str, str] = {
     "blind_c10_biochem_bio_med": "blind_c10_biochem_bio_med__static_scry_3d.loomcart",
 }
 
-# Published v0.1 comparator cartridges (ship with disjoint .ctrl controls for live [R] toggle)
-LEGACY_CARTRIDGE_DOMAINS: tuple[str, ...] = (
+# Published prompt_rms_baseline comparator cartridges (ship with disjoint .ctrl controls for live [R] toggle)
+COMPARATOR_CARTRIDGE_DOMAINS: tuple[str, ...] = (
     "swahili_vocab",
     "finnish_vocab",
     "japanese_kanji",
@@ -43,15 +43,17 @@ LEGACY_CARTRIDGE_DOMAINS: tuple[str, ...] = (
     "python_unix_cli",
     "hard_mult_2x2",
 )
+LEGACY_CARTRIDGE_DOMAINS = COMPARATOR_CARTRIDGE_DOMAINS
 
 BUNDLES: dict[str, tuple[str, ...]] = {
-    "starter": ("swahili_vocab",),
+    "starter": ("static_base_glue_dc_rwcf", "swahili_vocab"),
     "polyglot": ("swahili_vocab", "finnish_vocab", "japanese_kanji", "korean_hangul"),
     "chimera": (
         "swahili_vocab", "finnish_vocab", "japanese_kanji", "korean_hangul",
         "rust_systems", "music_theory", "sql_patterns", "python_unix_cli",
     ),
-    "all": LEGACY_CARTRIDGE_DOMAINS,
+    "comparators": COMPARATOR_CARTRIDGE_DOMAINS,
+    "all": COMPARATOR_CARTRIDGE_DOMAINS,
     "scry-starter": ("static_base_glue_dc_rwcf", "swahili_vocab"),
     "scry": (
         "static_base_glue_dc_rwcf", "swahili_vocab", "finnish_vocab",
@@ -60,7 +62,7 @@ BUNDLES: dict[str, tuple[str, ...]] = {
     "blind": ("static_base_glue_dc_rwcf", "blind_c16_law_econ_gov", "blind_c10_biochem_bio_med"),
 }
 
-_SCRY_ONLY_BUNDLES = frozenset({"scry-starter", "scry", "blind"})
+_SCRY_ONLY_BUNDLES = frozenset({"starter", "scry-starter", "scry", "blind"})
 
 _ALIASES: dict[str, str] = {
     "hex": "hex_binary_math",
@@ -152,8 +154,8 @@ def pull_core(
     """Download LoomCore from Hugging Face Hub into LOOM_HOME and verify SHA-256 digests."""
     from huggingface_hub import snapshot_download
 
-    if variant not in ("lite", "q4"):
-        raise ValueError(f"Unknown LoomCore variant {variant!r}; expected 'lite' or 'q4'")
+    if variant != "lite":
+        raise ValueError(f"Unknown LoomCore variant {variant!r}; supported published variants: ('lite',)")
     root = Path(loom_dir).expanduser() if loom_dir else default_loom_dir()
     repo_id = f"{hf_org}/loom-core-qwen4-{variant}"
     dst = root / f"LoomCore-v1.1-qwen4-{variant}"
@@ -226,10 +228,10 @@ def pull_cartridges(
         for sp in group:
             cp = dst_root / sp.remote_dir
             if verify_sha:
-                validate_package(cp, strict_mechanism=sp.is_scry)
+                validate_package(cp, strict_mechanism=True)
                 ctrl = dst_root / f"{sp.remote_dir}.ctrl"
                 if include_controls and sp.has_ctrl and ctrl.is_dir():
-                    validate_package(ctrl, strict_mechanism=False)
+                    validate_package(ctrl, strict_mechanism=True)
             out_paths.append(cp)
     return out_paths
 
@@ -275,21 +277,21 @@ def _cmd_pull(args: argparse.Namespace) -> None:
         verify_sha=verify,
     )
     for cp in paths:
-        note = "scry" if cp.parent.name == "cartridges_scry_q4" else "legacy v0.1 comparator"
+        note = "scry" if cp.parent.name == "cartridges_scry_q4" else "prompt_rms_baseline comparator"
         print(f"[OK] Cartridge verified ({note}) at {cp}")
 
 
 def add_pull_subcommand(sub: Any) -> None:
     """Register `loom pull` on the unified CLI subparser."""
     p = sub.add_parser("pull", help="Download LoomCore, .loomkey, and Q4 .loomcart packs from Hugging Face Hub")
-    p.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, polyglot, chimera, all, scry, blind)")
+    p.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, scry, blind, polyglot, chimera, comparators)")
     p.add_argument("--bundle", default="starter", choices=sorted(BUNDLES))
     p.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
-    p.add_argument("--core-variant", default="lite", choices=("lite", "q4"))
+    p.add_argument("--core-variant", default="lite", choices=("lite",))
     p.add_argument("--models-dir", type=Path, default=None, help="Target LOOM_HOME directory (default: ~/.cache/loom)")
     p.add_argument("--loom-dir", type=Path, default=None, help="Alias for --models-dir")
     p.add_argument("--hf-org", default=DEFAULT_HF_ORG)
-    p.add_argument("--scry", action="store_true", help="Prefer v0.2 static_scry_3d/manifold_scry_3d cartridges when available")
+    p.add_argument("--scry", action="store_true", help="Prefer static_scry_3d/manifold_scry_3d cartridges when available")
     p.add_argument("--skip-core", action="store_true")
     p.add_argument("--skip-key", action="store_true")
     p.add_argument("--no-controls", action="store_true")

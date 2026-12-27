@@ -38,7 +38,7 @@ def _pkg_summary(pkg_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
 
 
 def _cmd_verify(args: argparse.Namespace) -> None:
-    m = validate_package(args.path, strict_mechanism=not args.allow_legacy)
+    m = validate_package(args.path, strict_mechanism=True)
     info = _pkg_summary(args.path, m)
     print(
         f"PASS: {info['package']} | kind={info['kind']} | mech={info['discovery_mechanism']} "
@@ -47,7 +47,7 @@ def _cmd_verify(args: argparse.Namespace) -> None:
 
 
 def _cmd_inspect(args: argparse.Namespace) -> None:
-    m = validate_package(args.path, strict_mechanism=not args.allow_legacy) if args.verify else json.loads((args.path / "manifest.json").read_text())
+    m = validate_package(args.path, strict_mechanism=True) if args.verify else json.loads((args.path / "manifest.json").read_text())
     out = _pkg_summary(args.path, m)
     if args.full:
         out["manifest"] = m
@@ -290,13 +290,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("verify", help="Verify strict schema, discovery_mechanism, and SHA-256 digests")
     p.add_argument("path", type=Path)
-    p.add_argument("--allow-legacy", action="store_true")
     p.set_defaults(func=_cmd_verify)
 
     p = sub.add_parser("inspect", help="Inspect package summary, discovery_mechanism, k_kept, and footprint")
     p.add_argument("path", type=Path)
     p.add_argument("--verify", action="store_true")
-    p.add_argument("--allow-legacy", action="store_true")
     p.add_argument("--full", action="store_true")
     p.set_defaults(func=_cmd_inspect)
 

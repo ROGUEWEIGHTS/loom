@@ -133,7 +133,7 @@ def assess_combo(
                 "domain_class": dclass,
                 "note": (
                     f"Cross-tokenizer ({hp.vocab_size:,}<->{cp.vocab_size:,}) English-centric host: static W_U write-back "
-                    "injects isolated foreign words/terms, not fluent foreign paragraphs. Use --host-model qwen35_4b (coprocessor) or olmo2_1b (one-way) for full foreign prose."
+                    "injects isolated foreign words/terms, not fluent foreign paragraphs. Use --host qwen35_4b (coprocessor) or olmo2_1b (one-way) for full foreign prose."
                 ),
             }
         return {
@@ -150,9 +150,9 @@ def render_compatibility_table(host_filter: str | None = None) -> str:
     """Render a concise terminal compatibility matrix across supported Host × Core × Mode combos."""
     lines = [
         "Loom Compatibility Matrix (Host × Core × Mode × Cartridge Class)",
-        "=" * 94,
-        f"{'Host':11s} | {'Core':7s} | {'Mode':11s} | {'Eng/STEM':9s} | {'Code/Math':9s} | {'Foreign Prose':13s} | Mechanism",
-        "-" * 94,
+        "=" * 96,
+        f"{'Host':11s} | {'Core':7s} | {'Mode':11s} | {'Eng/STEM':9s} | {'Code/Math':11s} | {'Foreign Prose':13s} | Mechanism",
+        "-" * 96,
     ]
     combos = (
         ("qwen35_4b", "qwen4", "coprocessor"),
@@ -169,9 +169,9 @@ def render_compatibility_table(host_filter: str | None = None) -> str:
         r_cm = assess_combo(hk, ca, md, "python_unix_cli")
         r_fl = assess_combo(hk, ca, md, "swahili_vocab")
         lines.append(
-            f"{hk:11s} | {ca:7s} | {md:11s} | {r_en['tier']:9s} | {r_cm['tier']:9s} | {r_fl['tier']:13s} | {r_en['mechanism']}"
+            f"{hk:11s} | {ca:7s} | {md:11s} | {r_en['tier']:9s} | {r_cm['tier']:11s} | {r_fl['tier']:13s} | {r_en['mechanism']}"
         )
-    lines.append("-" * 94)
+    lines.append("-" * 96)
     lines.append("Rules:")
     lines.append("  1. Cartridges are donor-bound: qwen4 carts mount on LoomCore-v1.1-qwen4-lite; 397B carts mount on LoomCore-Qwen3.5-397B.")
     lines.append("  2. One-way mode uses the Core's own 248K head (all scripts fluent, low RAM, pruned MoE general math).")

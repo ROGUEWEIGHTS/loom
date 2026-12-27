@@ -13,10 +13,20 @@ from loom.runtime.arch import detect_core_arch
 from loom.runtime.catalog import discover_loom_assets
 
 
+def _require_mlx() -> tuple[Any, Any]:
+    try:
+        import mlx.core as mx
+        from mlx_lm import load as load_lm
+    except ImportError as exc:
+        raise SystemExit(
+            "Live generation requires Apple Silicon MLX dependencies. Install with: pip install 'rogueweights-loom[mlx]'"
+        ) from exc
+    return mx, load_lm
+
+
 def run_generate_cli(args: argparse.Namespace) -> None:
     """Run standalone streaming generation on Qwen4 or Qwen3.5-397B LoomCore."""
-    import mlx.core as mx
-    from mlx_lm import load as load_lm
+    mx, load_lm = _require_mlx()
     from loom.pack.quantize import quantize_host_in_memory
     from loom.runtime.console import resolve_local_hf_snapshot
 
@@ -101,6 +111,7 @@ def run_generate_cli(args: argparse.Namespace) -> None:
 
 
 def run_console_cli(args: argparse.Namespace) -> None:
+    _require_mlx()
     if getattr(args, "pull", False):
         from loom.runtime.hub import ensure_ready
 

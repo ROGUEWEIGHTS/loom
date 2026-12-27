@@ -2,7 +2,8 @@
 
 **Zero-data 3D weight-geometry MoE cartography, standalone `2.8–5.5 GB` `LoomCore` Reasoning OS, Round-Trip Specialist Co-Processor, and OpenAI-compatible hot-swappable `.loomcart/` Knowledge Cartridges.**
 
-[![Release](https://img.shields.io/badge/Release-v0.3.1-10b981.svg)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-10b981.svg)](pyproject.toml)
+[![CI](https://github.com/rogueweights/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/rogueweights/loom/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
 [![Runtime](https://img.shields.io/badge/MLX-Pure%20MLX%20Standalone-black.svg)](src/loom/runtime/qwen4_backbone.py)
@@ -11,12 +12,13 @@
 
 ---
 
-## What's New in `v0.3.0`
+## What's New in `v0.4.0`
 
-- **Round-Trip Co-Processor (`loom serve --coprocessor`):** Keeps an **intact Instruct model (`Qwen3.5-4B Q4`, `2.37 GB`)** in charge of general math, coding, and chat while **`LoomCore` (`2.84 GB`) + auto-paged 35B cartridges** inject **Contrastive Specialist Logit Deltas** ($\log p_{\text{host}} + \alpha \cdot (\log p_{\text{cart}} - \log p_{\text{base}})$) in **`7.7–8.9 GB` RAM** at **`35–48 tok/s`** — lifting 18-item zero-shot specialist accuracy **`38.9% → 72.2%`** (`+33.3 pp` over Host alone, `+27.8 pp` over disjoint random controls) while keeping **`100%`** math & AST-executed Python unit-test accuracy and near-zero collateral prose PPL (`41.85 → 45.10` vs `119.55` naive direct blend).
-- **OpenAI-Compatible `loom serve` & `loom chat` + Automatic Router-Guided Paging:** Zero-dependency HTTP/SSE server (`/v1/chat/completions`, `/v1/models`, `/v1/loom/{status,cartridges,mount,autopage}`) with live squared-IDF router telemetry paging across 30+ Q4 cartridges (`~112–380 ms` hot-swap), repetition-loop guard, and interactive `/status`, `/carts`, `/mount`, `/auto` terminal client.
-- **Standalone `5.52 GB` `LoomCore-Qwen3.5-397B` Runtime + Zero-Copy L1+L2 `os.pread` Dynamic Paging:** Multi-donor `detect_core_arch`, `28,672E` sparse `scry` cross-layer circuit lookahead, pure-CPU zero-shard-load `loom pack-cart --fast-pread`, and `loom compress-key` (`14.7 MB` SVD-600 Plato's Keys) — plus honest documentation of the 397B MoE Load-Balancing Wall.
-- **Looped Cross-Tokenizer Co-Processor (`--host-model dory2_4b`) & Compatibility Matrix ([COMPATIBILITY.md](COMPATIBILITY.md) / `loom compat`):** Supports 4-loop `NVIDIA Dory 2.0 4B` (`131K ↔ 248K` zero-data static $W_U$ write-back) and documents the exact Host × Core × Mode × Cartridge compatibility matrix (e.g., `qwen35_4b` for multilingual prose vs. `dory2_4b` for English factual/STEM/code vs. `olmo2_1b` one-way for ultra-tiny multilingual Chimera).
+- **Looped Cross-Tokenizer Co-Processor (`--host dory2_4b`) & Compatibility Matrix ([COMPATIBILITY.md](COMPATIBILITY.md) / `loom compat`):** Supports 4-loop `NVIDIA Dory 2.0 4B` (`131K ↔ 248K` zero-data static $W_U$ `post_norm` write-back over `97,397` shared tokens, `2.43×` lift `7/36 → 17/36` vs `7/36` ctrl with `100%` 4-loop math/code IQ) and documents the exact Host × Core × Mode × Cartridge compatibility matrix (with `/carts` host tags in `loom chat`).
+- **Round-Trip Co-Processor (`loom serve --coprocessor --host qwen35_4b`) + `N=120` Statistical & Public-Benchmark Validation:** Keeps an **intact Instruct model (`Qwen3.5-4B Q4`, `2.37 GB`)** in charge of general math, coding, and chat while **`LoomCore` (`2.84 GB`) + auto-paged 35B cartridges** inject **per-token Contrastive Specialist Logit Deltas** ($\log p_{\text{host}} + \alpha \cdot (\log p_{\text{cart}} - \log p_{\text{base}})$) in **`7.7–8.9 GB` RAM** at **`35–48 tok/s`**. On a zero-leakage **`N=120`** natural-chat panel, Charter-pure `manifold_scry_3d` significantly beats both Host Alone (`53.3%` vs `44.2%`, `p = 0.0127`) and disjoint controls (`p = 0.0118`; weak-host Swahili+Finnish `38.8%` vs `21.3%`, `p = 0.0013`) while preserving forced-mount public **`WikiText-2` PPL (`18.41 → 19.67` vs `31.16` direct)**, **`ARC-Challenge` (`89/100`, `0` discordant)**, and **`GSM8K` CoT (`13/50` vs `12/50`)**.
+- **OpenAI-Compatible `loom serve` & `loom chat` + Automatic Router-Guided Paging + Unified `--host` CLI:** Zero-dependency HTTP/SSE server (`/v1/chat/completions`, `/v1/models`, `/v1/loom/{status,cartridges,mount,autopage}`) with live squared-IDF router telemetry paging (`~112–380 ms` hot-swap), repetition-loop guard, and unified `--host` across all subcommands (`serve`, `pull`, `console`, `generate`, `list`, `compat`).
+- **Standalone `5.52 GB` `LoomCore-Qwen3.5-397B` Runtime + Zero-Copy L1+L2 `os.pread` Dynamic Paging:** Multi-donor `detect_core_arch`, `28,672E` sparse `scry` cross-layer circuit lookahead, pure-CPU zero-shard-load `loom pack-cart --fast-pread`, and `loom compress-key` (`14.7 MB` SVD-600 Plato's Keys).
+- **100% Schema-1.0 Charter-Clean Hugging Face Hub Bundles:** `loom pull --bundle starter` now defaults to `scry`-discovered cartridges (`static_scry_3d_dc` + `manifold_scry_3d`), and every published `.loomcart/` and `.loomkey/` on Hugging Face passes strict `loom verify` with SHA-256 verification.
 
 ---
 
@@ -124,14 +126,14 @@ Mounting `scry` cartridges + zero-prompt `static_base_glue_dc_rwcf` **improves**
 
 | MoE Donor | Total Size → OS Size | Architecture & Interface Law | Runtime Status |
 |---|---:|---|---|
-| **Alibaba `Qwen4-35B-A3B`** | `46 GB → 2.84 GB` (`6.2%`) | DeltaNet + QSA + 4-Bus HC (`split_bus` + `zero_masked`) | **Supported in v0.2 standalone runtime + `scry_moe` atlas** |
+| **Alibaba `Qwen4-35B-A3B`** | `46 GB → 2.84 GB` (`6.2%`) | DeltaNet + QSA + 4-Bus HC (`split_bus` + `zero_masked`) | **Supported in standalone runtime + `scry_moe` atlas** |
 | **Google `Gemma-4-26B-A4B`** | `28 GB → 2.55 GB` | Post-Norm GeGLU Transformer (`kept_mass` law) | **`scry_moe` atlas supported**; runtime consolidation planned |
 | **NVIDIA `Nemotron-3-30B-A3B`** | `30 GB → 2.35 GB` | 52L Mamba-2 SSM (`1-Stream Embed+Delta` law) | Verified research proof (`95.8%` Linux / `58.3%` Arabic, `0%` ctrl) |
 | **OpenAI `gpt-oss-120b`** | `63 GB → 2.39 GB` (`26.5×`) | No-shared-expert MoE (`renorm_if_hit` law) | Verified research proof (`91.7%` Arabic / `95.8%` stack, `0%` ctrl) |
-| **Alibaba `Qwen3.5-397B-A17B`** | `224 GB → 5.52 GB` (`2.5%`) | 60L Hybrid MoE (`14.7 MB` SVD-600 key, `40–58 tok/s`, zero-copy L1+L2 `os.pread`) | **Supported in v0.3 runtime + `28,672E` sparse `scry` graph** (`88.9%` 6-way; PPL `1,466 → 174.6`) |
+| **Alibaba `Qwen3.5-397B-A17B`** | `224 GB → 5.52 GB` (`2.5%`) | 60L Hybrid MoE (`14.7 MB` SVD-600 key, `40–58 tok/s`, zero-copy L1+L2 `os.pread`) | **Supported in standalone runtime + `28,672E` sparse `scry` graph** (`88.9%` 6-way; PPL `1,466 → 174.6`) |
 | **Zhipu `GLM-5.3-Flash`** | `204 GB → 14.36 GB` | 4-stream mHC (`s0` semantic vs `s1–s3` verbatim) | Verified research proof (`66.7%` Arabic vs `-41.7 pp` `s3` ablation) |
 
-### 3.6 Round-Trip Co-Processor Dissociation (`v0.3.0`: Greater Than the Sum of Its Parts)
+### 3.6 Round-Trip Co-Processor Dissociation (Greater Than the Sum of Its Parts)
 
 One-way handoff into a heavily pruned MoE skeleton hits the **MoE Load-Balancing Wall** on general math and coding (even `2,944` dynamically paged 397B experts at `66.9%` `kept_mass` still zero `33%` of smeared ALU mass). Pairing an **intact dense Instruct host (`Qwen3.5-4B Q4`, `2.37 GB`)** with **`LoomCore-v1.1-qwen4-lite` (`2.84 GB`) + 30 auto-paged 35B cartridges** via Contrastive Specialist Logit-Delta write-back ($\log p_{\text{host}} + \alpha \cdot (\log p_{\text{cart}} - \log p_{\text{base}})$) solves both at once in **`7.7–8.9 GB` RAM** (`35–48 tok/s`):
 
@@ -156,10 +158,10 @@ python -m unittest discover -s tests -v
 # Install with Apple Silicon MLX runtime
 pip install -e ".[mlx]"
 
-# 0. Quickest start: pull prebuilt LoomCore + .loomkey + cartridges from Hugging Face (SHA-256 verified)
-loom pull --bundle starter        # ~4.8 GB (+ ~3 GB host); includes disjoint .ctrl for live [R] toggle
-loom pull --bundle scry           # zero-prompt static_base_glue_dc_rwcf + 6 manifold_scry_3d cartridges
-loom console                      # press [R] live to toggle the disjoint random control
+# 0. Quickest start: pull prebuilt LoomCore + .loomkey + scry cartridges from Hugging Face (SHA-256 verified)
+loom pull --host qwen35_4b --bundle scry   # recommended Co-Processor bundle (static Base-Glue + 6 manifold_scry_3d carts)
+loom pull --host olmo2_1b --bundle starter # compact starter (zero-prompt Base-Glue + Swahili scry cartridge)
+loom console --host olmo2_1b               # interactive cartridge deck (use --bundle chimera for 8-cart [R] toggle)
 
 # 1. Or stream-extract standalone LoomCore OS locally (< 3 GB RAM, zero 35B load)
 loom extract-core --donor-dir /path/to/qwen4-mlx --out-dir ~/.cache/loom/LoomCore-qwen4
@@ -187,14 +189,16 @@ loom generate --models-dir ~/.cache/loom --mount base_glue.loomcart my_domain.lo
 loom console --models-dir ~/.cache/loom
 
 # 6. Start OpenAI-compatible HTTP/SSE server + interactive chat client
-#    (a) Round-Trip Co-Processor (recommended: intact Qwen3.5-4B + auto-paged 35B cartridges)
-loom serve --coprocessor --models-dir ~/.cache/loom --base-glue /path/to/base_glue.loomcart --port 8790
+#    (a) Round-Trip Co-Processor (recommended: intact Qwen3.5-4B or looped Dory 2.0 4B + auto-paged cartridges)
+loom serve --coprocessor --host qwen35_4b --models-dir ~/.cache/loom --port 8790
+loom serve --coprocessor --host dory2_4b --models-dir ~/.cache/loom --port 8790
 #    (b) Standalone 5.52 GB LoomCore-Qwen3.5-397B with zero-copy L1+L2 os.pread NVMe dynamic paging
 loom serve --core ~/.cache/loom/LoomCore-Qwen3.5-397B --base-glue /path/to/l1_glue.loomcart \
   --scry-graph /path/to/scry_397b_dc_sparse_graph.npz --donor-dir /path/to/qwen35_397b_4bit --budget-k 768
 #    (c) Zero-GPU mock server (real CartridgePager dry-run) + interactive chat client
 loom serve --mock --port 8790
 loom chat --url http://127.0.0.1:8790
+loom compat
 ```
 
 Set `LOOM_HOME` (default `~/.cache/loom`) or pass `--models-dir` to point `loom` at any local asset root.
@@ -204,7 +208,7 @@ Set `LOOM_HOME` (default `~/.cache/loom`) or pass `--models-dir` to point `loom`
 ## 5. Honest Limitations & Roadmap
 
 - **MoE Load-Balancing Wall on standalone pruned frontier MoEs:** Pretrained load-balanced MoEs (`E=256–512`, `top_k=8–10`) smear general arithmetic and everyday reasoning uniformly across all routed experts. Even mounting `12.1%` of `Qwen3.5-397B` (`3,464` experts, `26.3 GB` Q4 → `48.8%` `kept_mass`, `174.6` PPL, first executable Python PASS) or dynamically paging `2,944` experts (`66.9%` `kept_mass`) still zeroes `33–55%` of FFN mass per token, breaking exact arithmetic (`17*23=34`). Practical general-purpose usage today should pair cartridges with an intact dense host (`--coprocessor`), while long-term standalone small-core reasoning requires non-load-balanced native looped cores.
-- **Auto-routing & multi-sentence continuation boundaries in `--coprocessor`:** Across 30 cartridges, focused user-span routing hits `100%` on Tarot, Math, and Python and `83%` on Finnish, while all-English Swahili queries can still nudge `arabic_vocab` by `<0.001` score margin due to Arabic loanword overlap; full per-token contrastive $\Delta z$ (extending token-0 contrastive subtraction across all continuation tokens) and cross-tokenizer looped hosts (`Dory 2.0 4B`) are next.
+- **Cross-tokenizer Subword-Segmentation Boundary & auto-routing margins:** On `N=60` non-English vocabulary items, zero-data static $W_U$ write-back cleanly exposes the **Subword-Segmentation Boundary Law**: cross-tokenizer `Dory 2.0 4B` (`131K ↔ 248K`) excels on shared-subword English/STEM/code domains (`7/36 → 17/36` vs `7/36` ctrl) and isolated foreign terms, while fluent multi-sentence foreign prose requires a shared-vocab host (`--host qwen35_4b`) or One-Way mode (`--host olmo2_1b`). Across 30 cartridges, focused user-span routing hits `100%` on Tarot, Math, and Python and `83%` on Finnish, while all-English Swahili queries can occasionally nudge `arabic_vocab` by `<0.001` margin due to Arabic loanword overlap.
 - **Latin-BPE subword limit on pure 0-text static seeds:** Zero-prompt `static_scry_3d_dc` excels on Base-Glue (`180.3` PPL), blind communities (`Q=0.652`), code (`83.3%` Python, `50.0%` SQL), and non-Latin scripts (`54.2%` Arabic), while Latin-script agglutinative languages (`swahili`/`finnish`) benefit from lightweight unstructured raw text (`manifold_scry_3d`, 0 templates, 0 donor forwards).
 - **Platform:** Pure-CPU cartography, schema verification, Plato's Key fitting, `os.pread` packing, and lossless delta packing run on any OS; live inference targets Apple Silicon via MLX.
 
@@ -212,7 +216,7 @@ Set `LOOM_HOME` (default `~/.cache/loom`) or pass `--models-dir` to point `loom`
 
 ## Ecosystem & Attribution
 
-- **Paper:** [Reading Circuits from Static Weights](https://github.com/ROGUEWEIGHTS/reading-circuits-from-static-weights) ([DOI: 10.5281/zenodo.25643571](https://doi.org/10.5281/zenodo.25643571))
+- **Paper:** [Reading Circuits from Static Weights](https://github.com/rogueweights/reading-circuits-from-static-weights) ([DOI: 10.5281/zenodo.25643571](https://doi.org/10.5281/zenodo.25643571))
 - **Zero-Data Scanner:** [github.com/rogueweights/scry](https://github.com/rogueweights/scry)
 - **Weights & Showcase:** [huggingface.co/RogueWeights](https://huggingface.co/RogueWeights) · [rogueweights.com](https://rogueweights.com)
 - **License:** Apache-2.0 ([LICENSE](LICENSE)) · Upstream model attributions in [NOTICE](NOTICE) · Format spec in [SPEC.md](SPEC.md)

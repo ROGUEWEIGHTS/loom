@@ -173,7 +173,7 @@ def create_server(backend: Any, *, host: str = "127.0.0.1", port: int = 8790) ->
 
 
 def run_server_cli(args: argparse.Namespace) -> None:
-    host_key = args.host_model or ("qwen35_4b" if args.coprocessor else "olmo2_1b")
+    host_key = args.host or ("qwen35_4b" if args.coprocessor else "olmo2_1b")
     max_active = args.max_active if args.max_active is not None else (1 if args.coprocessor else 2)
     backend: Any = MockLoomBackend() if args.mock else create_live_backend(
         models_dir=args.models_dir,
@@ -209,7 +209,7 @@ def add_serve_subcommands(sub: argparse._SubParsersAction) -> None:
     p_sv.add_argument("--port", type=int, default=8790)
     p_sv.add_argument("--models-dir", type=Path, default=None)
     p_sv.add_argument("--core", type=Path, default=None)
-    p_sv.add_argument("--host-model", default=None, choices=sorted(HOST_SPECS), help="Host model (default: qwen35_4b with --coprocessor, else olmo2_1b)")
+    p_sv.add_argument("--host", default=None, choices=sorted(HOST_SPECS), help="Host model (default: qwen35_4b with --coprocessor, else olmo2_1b)")
     p_sv.add_argument("--key", type=Path, default=None)
     p_sv.add_argument("--base-glue", type=Path, default=None)
     p_sv.add_argument("--scry-graph", type=Path, default=None)

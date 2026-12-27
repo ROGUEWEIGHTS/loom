@@ -153,6 +153,12 @@ class RawSafetensorsExpertStore:
     def __exit__(self, *exc: Any) -> None:
         self.close()
 
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def read_tensor_rows(self, key: str, expert_ids: Sequence[int]) -> tuple[np.ndarray, str]:
         """Read exact expert rows `[e0, e1, ...]` via `os.pread`, coalescing contiguous runs."""
         spec = self._specs[key]

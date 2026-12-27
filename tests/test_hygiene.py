@@ -41,8 +41,12 @@ class TestPublicRepoHygiene(unittest.TestCase):
             *_SRC_LOOM.rglob("*.py"),
             _REPO_ROOT / "README.md",
             _REPO_ROOT / "SPEC.md",
+            _REPO_ROOT / "COMPATIBILITY.md",
+            _REPO_ROOT / "CONTRIBUTING.md",
+            _REPO_ROOT / "CHANGELOG.md",
             _REPO_ROOT / "AGENTS.md",
             _REPO_ROOT / "pyproject.toml",
+            _REPO_ROOT / "CITATION.cff",
             _REPO_ROOT / "NOTICE",
         ]
         for fp in targets:
@@ -96,6 +100,26 @@ class TestPublicRepoHygiene(unittest.TestCase):
             txt = py.read_text(encoding="utf-8")
             for name in banned:
                 self.assertNotIn(name, txt, f"Banned legacy silence gate {name!r} found in {py.relative_to(_REPO_ROOT)}")
+
+    def test_version_parity_and_unittest_collection(self):
+        import loom
+
+        ver = loom.__version__
+        self.assertIn(f'version = "{ver}"', (_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn(f'version: "{ver}"', (_REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8"))
+        self.assertIn(f"v{ver}", (_REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+        for py in sorted(_TESTS_DIR.glob("test_*.py")):
+            tree = ast.parse(py.read_text(encoding="utf-8"))
+            has_case = any(
+                isinstance(n, ast.ClassDef)
+                and any(
+                    (isinstance(b, ast.Attribute) and b.attr == "TestCase")
+                    or (isinstance(b, ast.Name) and b.id == "TestCase")
+                    for b in n.bases
+                )
+                for n in tree.body
+            )
+            self.assertTrue(has_case, f"{py.name} defines no unittest.TestCase")
 
 
 if __name__ == "__main__":

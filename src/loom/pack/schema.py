@@ -14,7 +14,7 @@ import numpy as np
 SCHEMA_VERSION = "1.0"
 SUPPORTED_SCHEMA_VERSIONS = ("0.1", "0.2", "1.0", "1.1")
 VALID_MODES = ("split_bus", "all4_native")
-VALID_ROUTING_POLICIES = ("zero_masked",)
+VALID_ROUTING_POLICIES = ("zero_masked", "renorm_if_hit", "kept_mass")
 VALID_DISCOVERY_MECHANISMS = (
     "static_scry_3d_dc",
     "static_scry_3d",
