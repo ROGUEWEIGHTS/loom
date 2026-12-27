@@ -206,6 +206,49 @@ class TestWavefrontUniversalExtraction(unittest.TestCase):
         self.assertEqual(a2.discover_cmd, "shard-subcones")
         self.assertEqual(a2.n_shards, 4)
 
+        a3 = ap.parse_args([
+            "discover", "wavefront", "--atlas-dir", "atlas_397b", "--sparse-graph", "sg.npz",
+            "--core", "core_397b", "--base-glue", "hodge.loomcart", "--text-dir", "txt",
+            "--out-manifest", "out397.json", "--domain-id", "pharma", "--k-total", "512",
+        ])
+        self.assertEqual(a3.atlas_dir, Path("atlas_397b"))
+        self.assertEqual(a3.sparse_graph, Path("sg.npz"))
+        self.assertEqual(a3.base_glue, Path("hodge.loomcart"))
+
+    def test_sparse_wavefront_v2_hourglass_allocation_and_glue_exclusion(self) -> None:
+        from loom.scry_moe.wavefront_397b import score_sparse_wavefront_v2
+
+        rng = np.random.default_rng(99)
+        n_l, n_e, d, r = 8, 16, 12, 4
+        # Diffuse early layers (L0..L3) vs sharp high-gain late factual layers (L4..L7)
+        u_in = [rng.standard_normal((n_e, d, r)).astype(np.float32) for _ in range(n_l)]
+        s_in = [
+            (np.ones((n_e, r), dtype=np.float32) * (0.3 if l < 4 else 2.5))
+            for l in range(n_l)
+        ]
+        p_neu = [np.eye(n_e, dtype=np.float32)[np.zeros(18, dtype=int)] for _ in range(n_l)]
+        x_neu = [rng.standard_normal((18, d)).astype(np.float32) for _ in range(n_l)]
+        x_dom = [rng.standard_normal((18, d)).astype(np.float32) for _ in range(n_l)]
+        p_dom = [np.eye(n_e, dtype=np.float32)[np.array([0] * 12 + [5, 6, 7, 8, 9, 10])] for _ in range(n_l)]
+        n_tot = n_l * n_e
+        fwd_idx = np.zeros((n_tot, 2), dtype=np.int32)
+        fwd_val = np.zeros((n_tot, 2), dtype=np.float32)
+        exclude = {4 + l: [0, 1] for l in range(n_l)}
+        res = score_sparse_wavefront_v2(
+            x_dom, p_dom, x_neu, p_neu, zip(u_in, s_in),
+            fwd_idx, fwd_val, fwd_idx, fwd_val,
+            layer_offset=4, n_layers=n_l, n_experts=n_e, k_total=32, min_per_layer=2,
+            exclude_map=exclude,
+        )
+        emap = res["expert_map"]
+        self.assertEqual(sum(len(v) for v in emap.values()), 32)
+        # Zero overlap with excluded Base-Glue slots (0, 1) and strict disjoint control
+        for l, eids in emap.items():
+            self.assertFalse({0, 1} & set(eids))
+            self.assertFalse(set(eids) & set(res["control_map"][l]))
+        # Automatically concentrates more experts into sharp late layers than diffuse early layers
+        self.assertGreater(res["late_quarter_k"], res["early_quarter_k"])
+
 
 if __name__ == "__main__":
     unittest.main()

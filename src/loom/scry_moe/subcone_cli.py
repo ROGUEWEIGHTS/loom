@@ -92,6 +92,21 @@ def shard_manifests_by_subcones(
 
 
 def _run_wavefront_cli(args: argparse.Namespace) -> None:
+    if args.sparse_graph is not None and args.atlas_dir is not None:
+        from loom.scry_moe.wavefront_397b import discover_sparse_wavefront_manifest
+
+        man = discover_sparse_wavefront_manifest(
+            atlas_dir=args.atlas_dir, sparse_graph_path=args.sparse_graph, core_dir=args.core,
+            text_dir=args.text_dir, out_manifest=args.out_manifest, domain_id=args.domain_id,
+            base_glue_cart=args.base_glue, exclude_base_glue=args.exclude_base_glue,
+            donor_id=args.donor_id, layer_start=args.layer_start, n_layers=args.n_layers,
+            n_experts=args.n_experts, k_total=args.k_total, min_per_layer=args.min_per_layer,
+            simplex_weight_power=args.simplex_power, auto_k=args.auto_k, max_auto_k=args.max_k,
+        )
+        print(json.dumps(man["discovery_meta"], indent=2))
+        return
+    if args.atlas is None or args.donor_dir is None:
+        raise ValueError("Dense wavefront requires --atlas and --donor-dir (or pass --atlas-dir and --sparse-graph for 397B+ sparse mode)")
     from loom.scry_moe.wavefront import discover_wavefront_manifest
 
     man = discover_wavefront_manifest(
@@ -108,16 +123,23 @@ def _run_wavefront_cli(args: argparse.Namespace) -> None:
 
 def add_wavefront_subcommands(discover_sub: Any) -> None:
     """Register `loom discover wavefront` and `loom discover shard-subcones`."""
-    pw = discover_sub.add_parser("wavefront", help="On-manifold Wavefront Cascade scry + Quiver Conduit discovery")
-    pw.add_argument("--atlas", type=Path, required=True)
+    pw = discover_sub.add_parser("wavefront", help="On-manifold Wavefront Cascade scry + Quiver Conduit discovery (dense or 397B+ sparse)")
+    pw.add_argument("--atlas", type=Path, default=None)
+    pw.add_argument("--atlas-dir", type=Path, default=None, help="Per-layer atlas directory (for 28kE+ sparse mode, e.g. Qwen3.5-397B)")
+    pw.add_argument("--sparse-graph", type=Path, default=None, help="Sparse DC circuit graph .npz (activates 397B+ sparse wavefront mode)")
     pw.add_argument("--core", type=Path, required=True)
-    pw.add_argument("--donor-dir", type=Path, required=True)
+    pw.add_argument("--donor-dir", type=Path, default=None)
+    pw.add_argument("--donor-id", default="mlx-community/Qwen3.5-397B-A17B-4bit", help="Donor repo/id metadata for sparse wavefront manifests")
+    pw.add_argument("--base-glue", type=Path, default=None, help="Optional Base-Glue cartridge to mount during sparse wavefront capture")
     pw.add_argument("--text-dir", type=Path, required=True)
     pw.add_argument("--out-manifest", type=Path, required=True)
     pw.add_argument("--domain-id", required=True)
     pw.add_argument("--dc-graph", type=Path, default=None)
+    pw.add_argument("--layer-start", type=int, default=4)
+    pw.add_argument("--n-layers", type=int, default=56)
+    pw.add_argument("--n-experts", type=int, default=512)
     pw.add_argument("--k-total", type=int, default=512)
-    pw.add_argument("--min-per-layer", type=int, default=6)
+    pw.add_argument("--min-per-layer", type=int, default=4)
     pw.add_argument("--glue-quota", type=int, default=0)
     pw.add_argument("--target-mass", type=float, default=0.85)
     pw.add_argument("--no-quiver", action="store_true")
