@@ -129,25 +129,21 @@ class RoundTripCoProcessorStreamer:
         xh = mx.concatenate([sink[li] for li in self.taps], axis=-1)
         return lg[0, -1, :], xh
 
-    def _coproc_step(self, ids: Sequence[int], xh: Any, cache: list[Any], offset: int) -> Any:
+    def _build_h_in(self, ids: Sequence[int], xh: Any, cache: list[Any]) -> Any:
         import mlx.core as mx
-
         s3 = self.rt.capture_l00_s3_mx(ids, cache=cache)
         s012 = (xh.astype(self.W_mx.dtype) @ self.W_mx).astype(mx.bfloat16)[None, :, :]
-        h_in = mx.concatenate([s012, s3.astype(mx.bfloat16)], axis=-1)
-        return self.rt.forward_from_cut(self.cut_layer, h_in, cache=cache, offset=offset)[0, -1, :]
+        return mx.concatenate([s012, s3.astype(mx.bfloat16)], axis=-1)
+
+    def _coproc_step(self, ids: Sequence[int], xh: Any, cache: list[Any], offset: int) -> Any:
+        return self.rt.forward_from_cut(self.cut_layer, self._build_h_in(ids, xh, cache), cache=cache, offset=offset)[0, -1, :]
 
     def _coproc_contrastive_step(self, ids: Sequence[int], xh: Any, b_cache: list[Any], c_cache: list[Any], offset: int) -> tuple[Any, Any]:
-        import mlx.core as mx
-
-        s3 = self.rt.capture_l00_s3_mx(ids, cache=c_cache)
-        s012 = (xh.astype(self.W_mx.dtype) @ self.W_mx).astype(mx.bfloat16)[None, :, :]
-        h_in = mx.concatenate([s012, s3.astype(mx.bfloat16)], axis=-1)
+        h_in = self._build_h_in(ids, xh, c_cache)
         self.rt.set_base_only(True)
         lg_b = self.rt.forward_from_cut(self.cut_layer, h_in, cache=b_cache, offset=offset)[0, -1, :]
         self.rt.set_base_only(False)
-        lg_c = self.rt.forward_from_cut(self.cut_layer, h_in, cache=c_cache, offset=offset)[0, -1, :]
-        return lg_b, lg_c
+        return lg_b, self.rt.forward_from_cut(self.cut_layer, h_in, cache=c_cache, offset=offset)[0, -1, :]
 
     @staticmethod
     def _log_softmax(x: Any) -> Any:
@@ -170,15 +166,18 @@ class RoundTripCoProcessorStreamer:
             ids = list(self.tok.encode(prompt, add_special_tokens=False))
             h_cache = self.host_m.make_cache()
             lg_h0, xh0 = self._host_step(ids, h_cache, capture_taps=True)
-            use_coproc, c_cache, b_cache, lp_b0, last_mass = False, None, None, None, None
+            use_coproc, c_cache, b_cache, lp_b0, last_mass, h_in0 = False, None, None, None, None, None
+            b_policy: str | None = None
             base_map = self.ctrl.pager.index.base_glue.expert_map if self.ctrl.pager.index.base_glue else None
 
             if auto_page and len(self.ctrl.pager.index.entries) > 0:
                 if self.ctrl.pager.active_domains:
                     self.ctrl.ensure_base_mounted()
                 l_cache = self.rt.make_cache()
+                b_policy = str(getattr(self.rt, "mounted_meta", {}).get("routing_policy", ""))
                 self.ctrl.enable_telemetry(True)
-                lg_b0 = self._coproc_step(ids, xh0, l_cache, offset=0)
+                h_in0 = self._build_h_in(ids, xh0, l_cache)
+                lg_b0 = self.rt.forward_from_cut(self.cut_layer, h_in0, cache=l_cache, offset=0)[0, -1, :]
                 u0, u1 = user_span if user_span else (0, len(ids))
                 mass = _drain_focused_mass(self.ctrl, u0, u1)
                 last_mass = mass
@@ -192,25 +191,30 @@ class RoundTripCoProcessorStreamer:
                         on_page(ev)
                     active_doms, lp_b0, b_cache = list(dec.active_domains), self._log_softmax(lg_b0), l_cache
                     mx.eval(lp_b0)
-                    c_cache = self.rt.make_cache()
-                    c_cache[0] = l_cache[0]
-                    use_coproc = True
+                    c_cache = self.rt.make_cache(); c_cache[0] = l_cache[0]; use_coproc = True
             elif manual_paths:
                 self.ctrl.ensure_base_mounted()
                 l_cache = self.rt.make_cache()
-                lg_b0 = self._coproc_step(ids, xh0, l_cache, offset=0)
+                b_policy = str(getattr(self.rt, "mounted_meta", {}).get("routing_policy", ""))
+                h_in0 = self._build_h_in(ids, xh0, l_cache)
+                lg_b0 = self.rt.forward_from_cut(self.cut_layer, h_in0, cache=l_cache, offset=0)[0, -1, :]
                 lp_b0, b_cache = self._log_softmax(lg_b0), l_cache
                 mx.eval(lp_b0)
                 self.rt.mount(*manual_paths)
-                c_cache = self.rt.make_cache()
-                c_cache[0] = l_cache[0]
+                c_cache = self.rt.make_cache(); c_cache[0] = l_cache[0]
                 active_doms = [Path(p).name.split("__")[0] for p in manual_paths if "base_glue" not in Path(p).name]
                 use_coproc = True
 
-            if use_coproc and c_cache is not None:
+            if use_coproc and c_cache is not None and h_in0 is not None:
                 if self.quotient_gate and hasattr(self.rt, "set_base_subset_map"):
                     self.rt.set_base_subset_map(base_map)
-                lg_c0 = self._coproc_step(ids, xh0, c_cache, offset=0)
+                c_policy = str(getattr(self.rt, "mounted_meta", {}).get("routing_policy", ""))
+                if b_policy and c_policy and b_policy != c_policy and hasattr(self.rt, "set_base_only"):
+                    b_cache = self.rt.make_cache(); b_cache[0] = c_cache[0]
+                    self.rt.set_base_only(True)
+                    lp_b0 = self._log_softmax(self.rt.forward_from_cut(self.cut_layer, h_in0, cache=b_cache, offset=0)[0, -1, :])
+                    self.rt.set_base_only(False); mx.eval(lp_b0)
+                lg_c0 = self.rt.forward_from_cut(self.cut_layer, h_in0, cache=c_cache, offset=0)[0, -1, :]
                 lp_h0, lp_c0 = self._log_softmax(lg_h0), self._log_softmax(lg_c0)
                 if self.quotient_gate:
                     from loom.runtime.equivariant_bsd_gate import quotient_gate_with_sha_mx

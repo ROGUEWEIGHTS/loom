@@ -208,13 +208,8 @@ class SparseCartridgeMoeBlock(nn.Module):
         x_gate = self._qmm(x_in, "gate_proj", safe_local)
         routed = self._qmm(nn.silu(x_gate) * x_up, "down_proj", safe_local).squeeze(-2)
         out = (routed * masked_scores[..., None].astype(routed.dtype)).sum(axis=-2)
-        eff_policy = (
-            "shrinkage_renorm"
-            if (self._base_only and self.routing_policy == "shrinkage_renorm")
-            else ("zero_masked" if self._base_only else self.routing_policy)
-        )
         out = apply_routing_policy_mx(
-            out, kept, eff_policy,
+            out, kept, self.routing_policy,
             shrinkage_lam=self.shrinkage_lam, shrinkage_max_gain=self.shrinkage_max_gain,
         )
         return out + shared_y

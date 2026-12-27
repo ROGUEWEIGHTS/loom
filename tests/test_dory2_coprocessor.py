@@ -64,6 +64,56 @@ class TestDory2CoProcessorMath(unittest.TestCase):
             ns.func(ns)
         self.assertIn('"term_only"', buf.getvalue())
 
+    def test_coprocessor_prefill_captures_l00_once_with_identical_h_in(self):
+        try:
+            import mlx.core as mx
+        except ImportError:
+            self.skipTest("MLX not installed (pure-CPU environment)")
+        from pathlib import Path
+        from types import SimpleNamespace
+        from loom.runtime.coprocessor import RoundTripCoProcessorStreamer
+
+        l00_calls = 0
+        seen_h_in: list[np.ndarray] = []
+
+        class _FakeRT:
+            mounted_meta = {"routing_policy": "zero_masked"}
+            def make_cache(self): return [{"n": 0}, {"n": 0}]
+            def capture_l00_s3_mx(self, ids, *, cache=None):
+                nonlocal l00_calls
+                l00_calls += 1
+                if cache is not None:
+                    cache[0]["n"] += len(ids)
+                # Return state dependent on cache[0]["n"] so double-capture would visibly diverge!
+                return mx.full((1, len(ids), 4), float(cache[0]["n"]), dtype=mx.float32)
+            def forward_from_cut(self, cut, h_in, *, cache=None, offset=0):
+                seen_h_in.append(np.array(h_in.astype(mx.float32)))
+                return mx.zeros((1, h_in.shape[1], 8), dtype=mx.float32)
+            def mount(self, *paths): pass
+            def set_base_subset_map(self, m): pass
+            def set_base_only(self, en): pass
+
+        cp = RoundTripCoProcessorStreamer.__new__(RoundTripCoProcessorStreamer)
+        cp.rt = _FakeRT()
+        cp.cut_layer = 1
+        cp.W_mx = mx.ones((4, 12), dtype=mx.float32)
+        cp.eos = {0}
+        cp.alpha_delta = 1.0
+        cp.quotient_gate = False
+        cp.dark_layer_rescuer = None
+        cp.tok = SimpleNamespace(encode=lambda s, add_special_tokens=False: [1, 2, 3], decode=lambda ids: "x" * len(ids))
+        cp.host_m = SimpleNamespace(make_cache=lambda: [None])
+        cp._host_step = lambda ids, cache, capture_taps=True: (mx.array([9.0] + [0.0] * 7), mx.ones((len(ids), 4), dtype=mx.float32))
+        cp.ctrl = SimpleNamespace(
+            pager=SimpleNamespace(index=SimpleNamespace(base_glue=None, entries=[])),
+            ensure_base_mounted=lambda: None,
+            enable_telemetry=lambda en: None,
+        )
+        list(cp.stream_turn("hi", max_tokens=1, auto_page=False, manual_paths=[Path("dummy.loomcart")]))
+        self.assertEqual(l00_calls, 1)
+        self.assertEqual(len(seen_h_in), 2)
+        np.testing.assert_array_equal(seen_h_in[0], seen_h_in[1])
+
 
 if __name__ == "__main__":
     unittest.main()
