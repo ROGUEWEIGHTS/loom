@@ -372,6 +372,12 @@ def create_live_backend(
     bg = Path(base_glue_dir).expanduser() if base_glue_dir else None
 
     if coprocessor:
+        if host_key == "dory2_4b":
+            from loom.runtime.dory2_coprocessor import LiveDory2CoProcessorBackend
+            return LiveDory2CoProcessorBackend(
+                core_dir=c_dir, spec=spec, cart_dirs=cart_dirs, host_key=host_key, key_dir=k_dir,
+                base_glue_dir=bg, max_active=max_active, bf16_host=bf16_host, verify_sha=verify_sha,
+            )
         from loom.runtime.coprocessor import LiveCoProcessorBackend
         return LiveCoProcessorBackend(
             core_dir=c_dir, spec=spec, cart_dirs=cart_dirs, host_key=host_key, key_dir=k_dir,

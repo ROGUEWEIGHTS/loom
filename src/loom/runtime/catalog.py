@@ -85,6 +85,13 @@ HOST_SPECS: dict[str, HostSpec] = {
         key_filename="qwen35_4b__to__qwen4__L04.loomkey",
         default_q4=True,
     ),
+    "dory2_4b": HostSpec(
+        key="dory2_4b",
+        display_name="NVIDIA Dory 2.0 4B (4-Loop)",
+        repo="nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+        key_filename="dory2_4b__to__qwen4__L04.loomkey",
+        default_q4=True,
+    ),
 }
 
 SLOT_SPECS: tuple[tuple[str, str, str, str], ...] = (

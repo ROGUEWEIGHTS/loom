@@ -24,8 +24,13 @@ Users must comply with each upstream model's license:
      https://huggingface.co/google/gemma-3-1b-pt
    - HuggingFaceTB SmolLM3-3B-Base (Hugging Face, Apache-2.0)
      https://huggingface.co/HuggingFaceTB/SmolLM3-3B-Base
+   - Alibaba Qwen3.5-4B (Qwen Team, Alibaba Cloud, Apache-2.0)
+     https://huggingface.co/Qwen/Qwen3.5-4B
+   - NVIDIA Nemotron-Labs Dory 2.0 4B (NVIDIA Open Model License)
+     https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16
 
 3. Inference & Geometry Stack
    - Apple MLX and mlx-lm (Apple Inc. & contributors, MIT)
+   - Dory 2.0 MLX layer blocks adapted from NetProjects MIT implementation (Copyright (c) 2026 NetProjects, MIT)
    - Self-contained pure-MLX Qwen4 4-Bus LoomCore backbone (zero oMLX / mlx-vlm runtime dependency)
    - RogueWeights scry (https://github.com/rogueweights/scry, MIT)
