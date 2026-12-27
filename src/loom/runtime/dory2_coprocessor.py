@@ -41,8 +41,8 @@ class Dory2CoProcessorStreamer:
         key_dir: Path,
         ctrl_base: AutoPagingController,
         *,
-        alpha_wu: float = 1.2,
-        contrast_steps: int = 24,
+        alpha_wu: float = 1.35,
+        contrast_steps: int = 80,
     ) -> None:
         import mlx.core as mx
         from loom.pack.schema import load_loomkey
@@ -208,14 +208,14 @@ class Dory2CoProcessorStreamer:
                         mc = self._step_qwen(self.rt_cart, q_new[off:], s012_inc, c_cache, offset=off)
                         last_dh = (mc - mb).astype(mx.bfloat16)
                         q_prev = q_new
-                    elif kind == "resync" and (step + 1) < 16:
+                    elif kind == "resync" and (step + 1) < 64:
                         b_cache, c_cache = self.rt_base.make_cache(), self.rt_cart.make_cache()
                         s012_all = self._align_s012(plain_cur, p_ids, p_taps, q_new, start_q=0)
                         mb = self._step_qwen(self.rt_base, q_new, s012_all, b_cache, offset=0)
                         mc = self._step_qwen(self.rt_cart, q_new, s012_all, c_cache, offset=0)
                         last_dh = (mc - mb).astype(mx.bfloat16)
                         q_prev = q_new
-                    a_step = self.alpha_wu if (step + 1) < 16 else (0.5 * self.alpha_wu)
+                    a_step = self.alpha_wu if (step + 1) < 64 else (0.5 * self.alpha_wu)
                     delta = (a_step * (last_dh @ self.M_wu)).astype(h_pn_last.dtype)
                     tok = int(mx.argmax(self.dory_m.project_logits(h_pn_last + delta[None, None, :])[0, 0, :]).item())
                 else:
