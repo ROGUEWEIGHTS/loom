@@ -18,6 +18,7 @@ from loom.runtime.pager_index import (
     router_probs_to_flat_mass,
     select_prompt_compiled_experts,
 )
+from loom.runtime.quotient_routing import subtract_neutral_coset
 
 __all__ = [
     "CartridgeEntry",
@@ -63,6 +64,9 @@ class CartridgePager:
         swap_margin: float = 0.012,
         min_hold_steps: int = 2,
         secondary_ratio: float = 0.0,
+        quotient_beta: float = 0.0,
+        neutral_mass: np.ndarray | None = None,
+        neutral_strength: float = 1.0,
     ):
         self.index = index
         self.max_active = max(1, int(max_active))
@@ -73,11 +77,23 @@ class CartridgePager:
         self.swap_margin = float(swap_margin)
         self.min_hold_steps = max(0, int(min_hold_steps))
         self.secondary_ratio = float(secondary_ratio)
+        self.quotient_beta = float(quotient_beta)
+        self._neutral_mass: np.ndarray | None = (
+            np.asarray(neutral_mass, dtype=np.float32).reshape(index.n_slots) if neutral_mass is not None else None
+        )
+        self.neutral_strength = float(neutral_strength)
 
         self._step = 0
         self._ema_mass: np.ndarray | None = None
         self._active: list[str] = []
         self._mounted_at: dict[str, int] = {}
+
+    def set_neutral_baseline(self, neutral_mass: np.ndarray | None, *, strength: float = 1.0) -> None:
+        """Install or clear the neutral-English router coset baseline `m_0` for coset-quotient routing."""
+        self._neutral_mass = (
+            np.asarray(neutral_mass, dtype=np.float32).reshape(self.index.n_slots) if neutral_mass is not None else None
+        )
+        self.neutral_strength = float(strength)
 
     @property
     def active_domains(self) -> tuple[str, ...]:
@@ -127,9 +143,10 @@ class CartridgePager:
         else:
             self._ema_mass = self.ema_decay * self._ema_mass + (1.0 - self.ema_decay) * cur
         m = self._ema_mass
+        m_score = subtract_neutral_coset(m, self._neutral_mass, strength=self.neutral_strength)
 
         prev_active = list(self._active)
-        cands = self.index.score_router_mass(m, idf_alpha=self.idf_alpha)
+        cands = self.index.score_router_mass(m_score, idf_alpha=self.idf_alpha, quotient_beta=self.quotient_beta)
         by_dom = {c.domain_id: c for c in cands}
         top_score = cands[0].combined_score if cands else 0.0
 
@@ -148,7 +165,9 @@ class CartridgePager:
         self._active = kept
 
         while len(self._active) < self.max_active:
-            step_cands = self.index.score_router_mass(m, covered_mask=self._covered_mask(), idf_alpha=self.idf_alpha)
+            step_cands = self.index.score_router_mass(
+                m_score, covered_mask=self._covered_mask(), idf_alpha=self.idf_alpha, quotient_beta=self.quotient_beta
+            )
             best = next((c for c in step_cands if c.domain_id not in self._active), None)
             if best is None or best.marginal_kept_mass < self.mount_threshold:
                 break
@@ -161,9 +180,10 @@ class CartridgePager:
         if len(self._active) == self.max_active and evictable:
             weakest = min(evictable, key=lambda d: (by_dom[d].combined_score, by_dom[d].marginal_kept_mass))
             re_cands = self.index.score_router_mass(
-                m,
+                m_score,
                 covered_mask=self._covered_mask(exclude=weakest),
                 idf_alpha=self.idf_alpha,
+                quotient_beta=self.quotient_beta,
             )
             re_by_dom = {c.domain_id: c for c in re_cands}
             challenger = next((c for c in re_cands if c.domain_id not in self._active), None)

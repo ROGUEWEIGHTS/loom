@@ -116,8 +116,19 @@ class TestHubPull(unittest.TestCase):
         self.assertTrue(pref_scry[0].is_scry)
         self.assertEqual(pref_scry[0].remote_dir, SCRY_CARTRIDGE_DIRS["swahili_vocab"])
 
-        scry_only = resolve_cartridge_specs(["base-glue", "arabic", "blind_c10", "blind_c16"])
+        scry_only = resolve_cartridge_specs([
+            "base-glue", "arabic", "blind_c10", "blind_c16",
+            "ai-interp", "ml-math", "gpu-kernels", "cybersec", "quantum",
+            "blind-c23", "blind-c26", "blind-c18",
+        ])
+        self.assertEqual(len(scry_only), 12)
         self.assertTrue(all(s.is_scry for s in scry_only))
+
+        ai_res = resolve_cartridge_specs(["ai-research"])
+        self.assertEqual(len(ai_res), 4)
+        self.assertTrue(all(s.is_scry and s.local_subdir == "cartridges_scry_q4" for s in ai_res))
+        self.assertEqual(len(resolve_cartridge_specs(["stem-demos"])), 6)
+        self.assertEqual(len(resolve_cartridge_specs(["blind"])), 6)
 
         with self.assertRaises(KeyError):
             resolve_cartridge_specs(["nonexistent_domain"])

@@ -26,8 +26,16 @@ SCRY_CARTRIDGE_DIRS: dict[str, str] = {
     "python_unix_cli": "python_unix_cli__manifold_scry_3d__L04__k512.loomcart",
     "sql_patterns": "sql_patterns__manifold_scry_3d__L04__k512.loomcart",
     "hard_mult_2x2": "hard_mult_2x2__manifold_scry_3d__L04__k512.loomcart",
+    "ai_mech_interp_transformers": "ai_mech_interp_transformers__manifold_scry_3d__L04__k512.loomcart",
+    "ml_math_spectral_stats": "ml_math_spectral_stats__manifold_scry_3d__L04__k512.loomcart",
+    "gpu_kernels_mlx_triton": "gpu_kernels_mlx_triton__manifold_scry_3d__L04__k512.loomcart",
+    "cybersec_exploit_appsec": "cybersec_exploit_appsec__manifold_scry_3d__L04__k512.loomcart",
+    "quantum_info_physics": "quantum_info_physics__manifold_scry_3d__L04__k512.loomcart",
     "blind_c16_law_econ_gov": "blind_c16_law_econ_gov__static_scry_3d.loomcart",
     "blind_c10_biochem_bio_med": "blind_c10_biochem_bio_med__static_scry_3d.loomcart",
+    "blind_c23_prob_stats_math": "blind_c23_prob_stats_math__static_scry_3d_blind.loomcart",
+    "blind_c26_engineering_physics": "blind_c26_engineering_physics__static_scry_3d_blind.loomcart",
+    "blind_c18_fiction_film_games": "blind_c18_fiction_film_games__static_scry_3d_blind.loomcart",
 }
 
 # Published prompt_rms_baseline comparator cartridges (ship with disjoint .ctrl controls for live [R] toggle)
@@ -59,10 +67,23 @@ BUNDLES: dict[str, tuple[str, ...]] = {
         "static_base_glue_dc_rwcf", "swahili_vocab", "finnish_vocab",
         "arabic_vocab", "python_unix_cli", "sql_patterns", "hard_mult_2x2",
     ),
-    "blind": ("static_base_glue_dc_rwcf", "blind_c16_law_econ_gov", "blind_c10_biochem_bio_med"),
+    "ai-research": (
+        "static_base_glue_dc_rwcf", "ai_mech_interp_transformers",
+        "ml_math_spectral_stats", "gpu_kernels_mlx_triton",
+    ),
+    "stem-demos": (
+        "static_base_glue_dc_rwcf", "ai_mech_interp_transformers",
+        "ml_math_spectral_stats", "gpu_kernels_mlx_triton",
+        "cybersec_exploit_appsec", "quantum_info_physics",
+    ),
+    "blind": (
+        "static_base_glue_dc_rwcf", "blind_c16_law_econ_gov",
+        "blind_c10_biochem_bio_med", "blind_c23_prob_stats_math",
+        "blind_c26_engineering_physics", "blind_c18_fiction_film_games",
+    ),
 }
 
-_SCRY_ONLY_BUNDLES = frozenset({"starter", "scry-starter", "scry", "blind"})
+_SCRY_ONLY_BUNDLES = frozenset({"starter", "scry-starter", "scry", "ai-research", "stem-demos", "blind"})
 
 _ALIASES: dict[str, str] = {
     "hex": "hex_binary_math",
@@ -71,10 +92,24 @@ _ALIASES: dict[str, str] = {
     "base-glue": "static_base_glue_dc_rwcf",
     "base_glue": "static_base_glue_dc_rwcf",
     "glue": "static_base_glue_dc_rwcf",
+    "ai-interp": "ai_mech_interp_transformers",
+    "mech-interp": "ai_mech_interp_transformers",
+    "ml-math": "ml_math_spectral_stats",
+    "gpu-kernels": "gpu_kernels_mlx_triton",
+    "triton": "gpu_kernels_mlx_triton",
+    "cybersec": "cybersec_exploit_appsec",
+    "security": "cybersec_exploit_appsec",
+    "quantum": "quantum_info_physics",
     "blind_c16": "blind_c16_law_econ_gov",
     "blind-c16": "blind_c16_law_econ_gov",
     "blind_c10": "blind_c10_biochem_bio_med",
     "blind-c10": "blind_c10_biochem_bio_med",
+    "blind_c23": "blind_c23_prob_stats_math",
+    "blind-c23": "blind_c23_prob_stats_math",
+    "blind_c26": "blind_c26_engineering_physics",
+    "blind-c26": "blind_c26_engineering_physics",
+    "blind_c18": "blind_c18_fiction_film_games",
+    "blind-c18": "blind_c18_fiction_film_games",
 }
 
 
@@ -284,7 +319,7 @@ def _cmd_pull(args: argparse.Namespace) -> None:
 def add_pull_subcommand(sub: Any) -> None:
     """Register `loom pull` on the unified CLI subparser."""
     p = sub.add_parser("pull", help="Download LoomCore, .loomkey, and Q4 .loomcart packs from Hugging Face Hub")
-    p.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, scry, blind, polyglot, chimera, comparators)")
+    p.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, scry, ai-research, stem-demos, blind, polyglot, chimera, comparators)")
     p.add_argument("--bundle", default="starter", choices=sorted(BUNDLES))
     p.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
     p.add_argument("--core-variant", default="lite", choices=("lite",))

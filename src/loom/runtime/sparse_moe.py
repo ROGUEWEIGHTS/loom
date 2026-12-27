@@ -54,6 +54,7 @@ class SparseCartridgeMoeBlock(nn.Module):
         self._telemetry_buf: list[tuple[mx.array, mx.array]] = []
         self._mounted_ids: tuple[int, ...] = ()
         self._global_to_local: mx.array | None = None
+        self._expert_scales: mx.array | None = None
         self._projs: dict[str, tuple[mx.array, mx.array, mx.array | None]] | None = None
 
     @property
@@ -87,6 +88,7 @@ class SparseCartridgeMoeBlock(nn.Module):
     def unmount_experts(self) -> None:
         self._mounted_ids = ()
         self._global_to_local = None
+        self._expert_scales = None
         self._projs = None
 
     def mount_experts(
@@ -96,6 +98,7 @@ class SparseCartridgeMoeBlock(nn.Module):
         *,
         bits: int | None = None,
         group_size: int | None = None,
+        expert_scales: Sequence[float] | None = None,
     ) -> None:
         ids = tuple(int(e) for e in expert_ids)
         if not ids:
@@ -110,6 +113,13 @@ class SparseCartridgeMoeBlock(nn.Module):
             lut[global_e] = local_i
         self._mounted_ids = ids
         self._global_to_local = mx.array(lut, dtype=mx.int32)
+        if expert_scales is not None:
+            sc_arr = np.asarray(expert_scales, dtype=np.float32)
+            if sc_arr.shape != (len(ids),):
+                raise ValueError(f"expert_scales length {sc_arr.shape} != n_experts {len(ids)}")
+            self._expert_scales = None if np.allclose(sc_arr, 1.0) else mx.array(sc_arr, dtype=mx.float32)
+        else:
+            self._expert_scales = None
         self._projs = {name: (projs[name][0], projs[name][1], projs[name][2]) for name in ("gate_proj", "up_proj", "down_proj")}
 
     def _qmm(self, x: mx.array, proj_name: str, local_inds: mx.array) -> mx.array:
@@ -142,6 +152,8 @@ class SparseCartridgeMoeBlock(nn.Module):
         if self.routing_policy == "renorm_if_hit":
             kept = masked_scores.sum(axis=-1, keepdims=True)
             masked_scores = mx.where(kept > 0, masked_scores / mx.maximum(kept, 1e-8), masked_scores)
+        if self._expert_scales is not None:
+            masked_scores = masked_scores * self._expert_scales[safe_local].astype(masked_scores.dtype)
 
         x_in = mx.expand_dims(x, (-2, -3))
         x_up = self._qmm(x_in, "up_proj", safe_local)

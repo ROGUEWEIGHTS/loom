@@ -55,6 +55,31 @@ def _spectral_erank_batch(evals: np.ndarray) -> np.ndarray:
     return np.exp(ent).astype(np.float32)
 
 
+def _batched_subspace_svd_mx(mat: mx.array, rank: int, *, oversample: int = 8, n_iter: int = 2) -> tuple[mx.array, mx.array, mx.array]:
+    """Fast GPU batched top-rank left SVD of (B, D, M) via power iteration + tiny (k, k) eigh."""
+    _, d_dim, m_dim = mat.shape
+    k = min(int(rank) + int(oversample), d_dim, m_dim)
+    rng = np.random.default_rng(20261226)
+    omega = mx.array(rng.standard_normal((m_dim, k)).astype(np.float32))
+    y = mx.matmul(mat, omega)
+    mat_t = mx.swapaxes(mat, -1, -2)
+    for _ in range(int(n_iter)):
+        y = y / mx.maximum(mx.sqrt(mx.sum(y * y, axis=1, keepdims=True)), 1e-12)
+        y = mx.matmul(mat, mx.matmul(mat_t, y))
+    gy = mx.matmul(mx.swapaxes(y, -1, -2), y)
+    mx.eval(gy)
+    ev_y, vec_y = mx.linalg.eigh(gy, stream=mx.cpu)
+    q = mx.matmul(y, vec_y) / mx.maximum(mx.sqrt(mx.maximum(ev_y, 1e-12))[:, None, :], 1e-12)
+    b = mx.matmul(mx.swapaxes(q, -1, -2), mat)
+    gb = mx.matmul(b, mx.swapaxes(b, -1, -2))
+    mx.eval(gb)
+    ev_b, vec_b = mx.linalg.eigh(gb, stream=mx.cpu)
+    s_top = mx.sqrt(mx.maximum(ev_b[:, -rank:][:, ::-1], 0.0))
+    u_top = mx.matmul(q, vec_b[:, :, -rank:][:, :, ::-1])
+    u_top = u_top / mx.maximum(mx.sqrt(mx.sum(u_top * u_top, axis=1, keepdims=True)), 1e-12)
+    return u_top, s_top, ev_b
+
+
 def _merge_topk(cur_v: np.ndarray, cur_i: np.ndarray, blk: np.ndarray, v0: int, k: int) -> tuple[np.ndarray, np.ndarray]:
     n_e = cur_v.shape[0]
     idx = np.argpartition(blk, -k, axis=1)[:, -k:]
@@ -188,6 +213,15 @@ def _detect_donor_layout(wmap: dict[str, str], layer_start: int) -> dict[str, st
             "embed": "language_model.model.embed_tokens",
             "lm_head": "language_model.lm_head",
         }
+    if f"model.layers.{layer_start}.mlp.switch_mlp.gate_proj.weight" in wmap:
+        return {
+            "arch": "qwen3_swiglu",
+            "layer_tpl": "model.layers.{li}",
+            "switch_sub": "mlp.switch_mlp",
+            "router_sub": "mlp.gate",
+            "embed": "model.embed_tokens",
+            "lm_head": "lm_head" if "lm_head.weight" in wmap else "model.embed_tokens",
+        }
     if f"language_model.model.layers.{layer_start}.experts.switch_glu.gate_proj.weight" in wmap:
         return {
             "arch": "gemma4_geglu",
@@ -298,17 +332,9 @@ def extract_static_moe_atlas(
             mu = 0.5 * mx.einsum("ej,edj->ed", mx.sum(wg * wu, axis=-1), wd)
             wt_d = wd * (g_n * u_n)[:, None, :]
             wt_in = mx.concatenate([wg * (u_n * d_n)[:, :, None], wu * (g_n * d_n)[:, :, None]], axis=1) * (2.0 ** -0.5)
-            gram_d = mx.matmul(mx.swapaxes(wt_d, -1, -2), wt_d)
-            gram_in = mx.matmul(wt_in, mx.swapaxes(wt_in, -1, -2))
-            mx.eval(e3, mu, gram_d, gram_in)
-
-            ev_d, vec_d = mx.linalg.eigh(gram_d, stream=mx.cpu)
-            ev_i, vec_i = mx.linalg.eigh(gram_in, stream=mx.cpu)
-            sd_top = mx.sqrt(mx.maximum(ev_d[:, -rank:][:, ::-1], 0.0))
-            si_top = mx.sqrt(mx.maximum(ev_i[:, -rank:][:, ::-1], 0.0))
-            uo = mx.matmul(wt_d, vec_d[:, :, -rank:][:, :, ::-1]) / mx.maximum(sd_top[:, None, :], 1e-12)
-            ui = mx.matmul(mx.swapaxes(wt_in, -1, -2), vec_i[:, :, -rank:][:, :, ::-1]) / mx.maximum(si_top[:, None, :], 1e-12)
-            mx.eval(ev_d, ev_i, sd_top, si_top, uo, ui)
+            uo, sd_top, ev_d = _batched_subspace_svd_mx(wt_d, rank)
+            ui, si_top, ev_i = _batched_subspace_svd_mx(mx.swapaxes(wt_in, -1, -2), rank)
+            mx.eval(e3, mu, ev_d, ev_i, sd_top, si_top, uo, ui)
 
             e_3d_all[idx_l, e0:e1] = np.asarray(e3, dtype=np.float32)
             mu_np = np.asarray(mu, dtype=np.float32)
@@ -319,7 +345,7 @@ def extract_static_moe_atlas(
             u_in_all[idx_l, e0:e1], s_in_all[idx_l, e0:e1] = np.asarray(ui, dtype=np.float16), np.asarray(si_top, dtype=np.float32)
             erank_out_all[idx_l, e0:e1] = _spectral_erank_batch(np.asarray(ev_d))
             erank_in_all[idx_l, e0:e1] = _spectral_erank_batch(np.asarray(ev_i))
-            del wg, wu, wd, wt_d, wt_in, gram_d, gram_in, ev_d, vec_d, ev_i, vec_i, uo, ui
+            del wg, wu, wd, wt_d, wt_in, ev_d, ev_i, uo, ui
 
         lens = vocab_lens_layer(u_out_l, s_out_l, mu_out_l, r_unit_l, wu_raw, wu_unit, we_unit, we_l00_unit=we_l00_unit)
         for lk, lv in lens.items():

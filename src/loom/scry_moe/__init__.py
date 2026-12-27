@@ -4,6 +4,12 @@
 
 from __future__ import annotations
 
+from loom.scry_moe.cartridge_algebra import (
+    cartridge_interference_matrix,
+    combine_weighted_expert_maps,
+    gram_operator_pair_metrics,
+    project_orthogonal_complement_wdown,
+)
 from loom.scry_moe.communities import auto_label_communities_from_wu, discover_blind_communities
 from loom.scry_moe.discovery import (
     compute_manifold_expert_alignment,
@@ -51,6 +57,8 @@ __all__ = [
     "build_dc_cleaned_circuit_graph",
     "build_sparse_scry_graph",
     "bus_compatibility_matrix",
+    "cartridge_interference_matrix",
+    "combine_weighted_expert_maps",
     "compute_content_feed_matrix",
     "compute_manifold_expert_alignment",
     "compute_router_wake_matrix",
@@ -62,12 +70,14 @@ __all__ = [
     "expert_3d_sketch",
     "expert_map_overlap",
     "global_zscore",
+    "gram_operator_pair_metrics",
     "graph_hub_features",
     "layerwise_zscore",
     "make_layer_matched_random_control",
     "orthogonal_peel_layer",
     "orthonormal_basis",
     "predict_static_base_glue",
+    "project_orthogonal_complement_wdown",
     "propagate_scry_circuit_scores",
     "propagate_sparse_scry",
     "remove_layer_dc_directions",

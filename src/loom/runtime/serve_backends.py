@@ -384,6 +384,9 @@ def create_live_backend(
             base_glue_dir=bg, max_active=max_active, bf16_host=bf16_host, verify_sha=verify_sha,
         )
 
+    if spec.arch in ("deepseek_v41", "qwen3_moe"):
+        from loom.runtime.native_backend import LiveNativeCoreBackend
+        return LiveNativeCoreBackend(core_dir=c_dir, spec=spec, cart_dirs=[], base_glue_dir=bg, max_active=max_active)
     if spec.arch == "qwen35":
         k_397 = Path(key_dir).expanduser() if key_dir else None
         return LiveQwen35Backend(
@@ -391,8 +394,4 @@ def create_live_backend(
             base_glue_dir=bg, scry_graph=scry_graph, donor_dir=donor_dir, budget_k=budget_k,
             svd_rank=svd_rank, max_active=max_active, bf16_host=bf16_host, native=(native or k_397 is None),
         )
-    return LiveLoomBackend(
-        core_dir=c_dir, spec=spec, cart_dirs=cart_dirs, host_key=host_key, key_dir=k_dir,
-        base_glue_dir=bg, scry_graph=scry_graph, max_active=max_active, page_every=page_every,
-        bf16_host=bf16_host, verify_sha=verify_sha, native=native,
-    )
+    return LiveLoomBackend(core_dir=c_dir, spec=spec, cart_dirs=cart_dirs, host_key=host_key, key_dir=k_dir, base_glue_dir=bg, scry_graph=scry_graph, max_active=max_active, page_every=page_every, bf16_host=bf16_host, verify_sha=verify_sha, native=native)

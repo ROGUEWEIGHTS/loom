@@ -27,6 +27,7 @@ Because different combinations route generation through different output heads a
 | **`gemma3_1b`** (`Gemma-3-1B BF16`) | `262,144` | `qwen4` (`2.84 GB`) | **One-Way** | **Full** | **Pruned-domain only** | **Full** *(all 248K scripts)* | Forward Plato's Key → Core's `248K` head *(avoid naive Q4)* |
 | **`smollm3_3b`** (`SmolLM3-3B Q4`) | `128,256` | `qwen4` (`2.84 GB`) | **One-Way** | **Full** | **Pruned-domain only** | **Full** *(all 248K scripts)* | Forward Plato's Key → Core's `248K` head |
 | **`olmo2_1b` / Native** | `100K` / `248K` | `qwen35` (`5.52 GB`) | **One-Way / NVMe** | **Full** *(specialist probes)* | **Limited** *(Load-Balancing Wall)* | **Full** *(all 248K scripts)* | SVD-600 Plato's Key or Native `248K` head |
+| **Native `LoomCore`** | `151K` / `129K` | `qwen3_moe` (`SU-01`, `1.64 GB`) / `deepseek_v41` (`12.32 GB`) | **Native (`loom serve --core`)** | **Research / Streaming** | **Limited** *(Load-Balancing Wall)* | **Native donor vocab** | Auto-dispatched `LiveNativeCoreBackend` (`strict=True`) |
 
 ---
 

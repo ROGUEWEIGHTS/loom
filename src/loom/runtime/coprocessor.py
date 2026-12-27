@@ -93,14 +93,14 @@ class RoundTripCoProcessorStreamer:
 
     def __init__(
         self, host_model: Any, host_tok: Any, runtime: Any, key_dir: Path, controller: AutoPagingController,
-        *, alpha_delta: float = 0.70, alpha_cont: float = 0.25,
+        *, alpha_delta: float = 0.70, alpha_cont: float = 0.25, quotient_gate: bool = False,
     ) -> None:
         import mlx.core as mx
         from loom.pack.schema import load_loomkey
 
         self.host_m, self.tok, self.rt, self.ctrl = host_model, host_tok, runtime, controller
         self.layers, self.eos = _host_layers(host_model), _eos_id_set(host_tok)
-        self.alpha_delta, self.alpha_cont = float(alpha_delta), float(alpha_cont)
+        self.alpha_delta, self.alpha_cont, self.quotient_gate = float(alpha_delta), float(alpha_cont), bool(quotient_gate)
         km, karr = load_loomkey(Path(key_dir), preserve_compact=True)
         self.cut_layer = int(km["donor"]["cut_layer"])
         self.taps = tuple(int(t) for t in km["host"]["tap_layers"])
@@ -206,14 +206,16 @@ class RoundTripCoProcessorStreamer:
             if use_coproc and c_cache is not None:
                 lg_c0 = self._coproc_step(ids, xh0, c_cache, offset=0)
                 lp_h0, lp_c0 = self._log_softmax(lg_h0), self._log_softmax(lg_c0)
-                tok = int(mx.argmax(lp_h0 + self.alpha_delta * (lp_c0 - lp_b0)).item())
+                if self.quotient_gate:
+                    from loom.runtime.quotient_routing import quotient_gate_logit_delta_mx
+                    comb0, _ = quotient_gate_logit_delta_mx(lp_h0, lp_c0, lp_b0, alpha_max=self.alpha_delta)
+                else:
+                    comb0 = lp_h0 + self.alpha_delta * (lp_c0 - lp_b0)
+                tok = int(mx.argmax(comb0).item())
             else:
                 tok = int(mx.argmax(lg_h0).item())
             t_first = time.perf_counter()
-
-            all_ids = list(ids)
-            prev_dec = self.tok.decode(all_ids)
-            off = len(ids)
+            all_ids, prev_dec, off = list(ids), self.tok.decode(ids), len(ids)
 
             for step in range(max_tokens):
                 if tok in self.eos:

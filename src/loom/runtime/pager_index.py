@@ -12,6 +12,9 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 
+from loom.runtime.quotient_routing import build_quotient_dual_matrix, score_quotient_router_mass
+
+
 @dataclass(frozen=True)
 class CartridgeEntry:
     """Normalized metadata and slot map for one selectable cartridge."""
@@ -210,6 +213,7 @@ class CartridgeLibraryIndex:
         self.idf_weights = np.maximum(idf, 0.01) * non_base
         self.spec_idf_mat = self.spec_mat * self.idf_weights[None, :]
         self.distinctive_counts = self.spec_mat.sum(axis=1).astype(np.int32)
+        self.quotient_dual_mat, self.signature_gram = build_quotient_dual_matrix(self.spec_mat, ridge_lam=0.02)
 
     def _fill_mask(self, dst: np.ndarray, emap: Mapping[int, Sequence[int]]) -> None:
         for li, eids in emap.items():
@@ -291,8 +295,9 @@ class CartridgeLibraryIndex:
         *,
         covered_mask: np.ndarray | None = None,
         idf_alpha: float = 0.65,
+        quotient_beta: float = 0.0,
     ) -> list[PageCandidate]:
-        """Score every cartridge by raw `kept_mass`, uncovered marginal mass, and IDF-weighted gain."""
+        """Score every cartridge by raw `kept_mass`, uncovered marginal mass, IDF gain, and optional quotient dual."""
         m = np.asarray(mass_flat, dtype=np.float32).reshape(self.n_slots)
         denom = max(float(self.num_layers), 1.0)
         cov = self.base_mask if covered_mask is None else (self.base_mask | np.asarray(covered_mask, dtype=bool))
@@ -302,7 +307,18 @@ class CartridgeLibraryIndex:
         marg_scores = (self.spec_mat @ unc) / denom
         idf_scores = (self.spec_idf_mat @ unc) / denom
         idf_norm = float(self.idf_weights.max()) if self.idf_weights.size else 1.0
-        combined = idf_alpha * (idf_scores / max(idf_norm, 1e-6)) + (1.0 - idf_alpha) * marg_scores
+        base_combined = idf_alpha * (idf_scores / max(idf_norm, 1e-6)) + (1.0 - idf_alpha) * marg_scores
+
+        qb = float(quotient_beta)
+        if qb > 0.0 and len(self.entries) > 0:
+            q_scores = score_quotient_router_mass(self.quotient_dual_mat, unc, num_layers=self.num_layers)
+            # Normalize quotient scores to the same dynamic range as base_combined before blending
+            q_max = float(np.max(q_scores)) if q_scores.size else 0.0
+            b_max = float(np.max(base_combined)) if base_combined.size else 0.0
+            q_scaled = q_scores * (b_max / q_max) if (q_max > 1e-9 and b_max > 0.0) else q_scores
+            combined = (1.0 - qb) * base_combined + qb * q_scaled
+        else:
+            combined = base_combined
 
         cands = [
             PageCandidate(

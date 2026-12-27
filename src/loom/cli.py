@@ -335,12 +335,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_console)
 
     from loom.pack.fast_pack import add_v03_pack_subcommands
+    from loom.pack.remote_stream import add_remote_stream_subcommands
     from loom.runtime.compat import add_compat_subcommand
     from loom.runtime.hub import add_pull_subcommand
     from loom.runtime.serve import add_serve_subcommands
 
     add_pull_subcommand(sub)
     add_v03_pack_subcommands(sub)
+    add_remote_stream_subcommands(sub)
     add_serve_subcommands(sub)
     add_compat_subcommand(sub)
     return ap

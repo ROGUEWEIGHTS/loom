@@ -2,17 +2,27 @@
 
 **Zero-data 3D weight-geometry MoE cartography, standalone `2.8–5.5 GB` `LoomCore` Reasoning OS, Round-Trip Specialist Co-Processor, and OpenAI-compatible hot-swappable `.loomcart/` Knowledge Cartridges.**
 
-[![Release](https://img.shields.io/badge/Release-v0.4.0-10b981.svg)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-10b981.svg)](pyproject.toml)
 [![CI](https://github.com/rogueweights/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/rogueweights/loom/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
 [![Runtime](https://img.shields.io/badge/MLX-Pure%20MLX%20Standalone-black.svg)](src/loom/runtime/qwen4_backbone.py)
 [![scry](https://img.shields.io/badge/Weight%20Scanner-rogueweights%2Fscry-8b5cf6.svg)](https://github.com/rogueweights/scry)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25643571.svg)](https://doi.org/10.5281/zenodo.25643571)
+[![Paper 1](https://img.shields.io/badge/Paper%201-10.5281%2Fzenodo.25643571-0ea5e9.svg)](https://doi.org/10.5281/zenodo.25643571)
+[![Paper 2](https://img.shields.io/badge/Paper%202-10.5281%2Fzenodo.25676413-f97316.svg)](https://doi.org/10.5281/zenodo.25676413)
 
 ---
 
-## What's New in `v0.4.0`
+## What's New in `v0.5.0`
+
+- **Zero-Full-Download Hugging Face HTTP-Range Streaming (`loom remote-{inspect,extract-core,pack-cart}`):** Stream-extract standalone `LoomCore` backbones and sparse `.loomcart/` cartridges directly from 200 GB–512 GB+ Hugging Face safetensors repos at **`55–81.6 MB/s`** in **`< 256 MB` RAM** using pure-CPU stdlib TLS keep-alive + CDN redirect caching + macro-batched HTTP Range reads. Streamed **`DeepSeek-V4.1-Flash`** (`511.91 GB → 12.32 GB` OS in `151.2s`, `41.54×`) and 3 frontier **`Qwen3.5-397B`** `r3d_raw` technical cartridges (`22.1–22.8×` held-out `kept_mass`, `16/18` native NLL wins, live zero-key `4B+397B` `CYP2C9 → VKORC1` flip).
+- **8 Extracted MoE Donors Across 7 Labs (`26B → 512B`) + 22× Faster `loom scan-atlas`:** Added standalone `DeepSeekV41LoomRuntime` (`strict=True` MXFP8 core + MXFP4 `gather_qmm`, proving 3rd-lab rotating 4-stream `mHC` Split-RAM) and `Qwen3MoeLoomRuntime` (`SU-01` `32.5 GB → 1.64 GB`, `19.8×`, `6,144E` scanned in `40.7s` via batched GPU subspace SVD with record blind modularity **`Q = 0.7704`**), auto-dispatched in `loom serve` via `LiveNativeCoreBackend`.
+- **Algebraic & Geometric Upgrades (`52` Pure-CPU Tests):** Added **Plato's Key Groupoid** (`ProcrustesKey` exact `O(r)` inverse `Q^T` + hub composition + cocycle audits), **Free-Monoid Prefix-Homomorphism Static $W_U$**, **Quotient-Space Biorthogonal Routing & Aitchison KL-Surge Contrastive Gating**, **Zero-Data Cartridge Algebra** (`||[G_A, G_B]||_F` commutator interference + orthogonal-complement $W_{\text{down}}$ guard), and **Kempf-Ness SwiGLU Monomial Balancing** for Q4 packing.
+- **8 New Charter-Pure Qwen4 `scry` Cartridges on Hugging Face + Paper #2 Zenodo Release:** Published [*The Hidden Operating System Inside Large Language Models*](https://doi.org/10.5281/zenodo.25676413) (`DOI: 10.5281/zenodo.25676413`) and expanded `loom pull` with `--bundle ai-research`, `--bundle stem-demos`, and 5 zero-prompt blind communities (`--bundle blind`).
+
+---
+
+## Previous Release Highlights (`v0.4.0`)
 
 - **Looped Cross-Tokenizer Co-Processor (`--host dory2_4b`) & Compatibility Matrix ([COMPATIBILITY.md](COMPATIBILITY.md) / `loom compat`):** Supports 4-loop `NVIDIA Dory 2.0 4B` (`131K ↔ 248K` zero-data static $W_U$ `post_norm` write-back over `97,397` shared tokens, `2.43×` lift `7/36 → 17/36` vs `7/36` ctrl with `100%` 4-loop math/code IQ) and documents the exact Host × Core × Mode × Cartridge compatibility matrix (with `/carts` host tags in `loom chat`).
 - **Round-Trip Co-Processor (`loom serve --coprocessor --host qwen35_4b`) + `N=120` Statistical & Public-Benchmark Validation:** Keeps an **intact Instruct model (`Qwen3.5-4B Q4`, `2.37 GB`)** in charge of general math, coding, and chat while **`LoomCore` (`2.84 GB`) + auto-paged 35B cartridges** inject **per-token Contrastive Specialist Logit Deltas** ($\log p_{\text{host}} + \alpha \cdot (\log p_{\text{cart}} - \log p_{\text{base}})$) in **`7.7–8.9 GB` RAM** at **`35–48 tok/s`**. On a zero-leakage **`N=120`** natural-chat panel, Charter-pure `manifold_scry_3d` significantly beats both Host Alone (`53.3%` vs `44.2%`, `p = 0.0127`) and disjoint controls (`p = 0.0118`; weak-host Swahili+Finnish `38.8%` vs `21.3%`, `p = 0.0013`) while preserving forced-mount public **`WikiText-2` PPL (`18.41 → 19.67` vs `31.16` direct)**, **`ARC-Challenge` (`89/100`, `0` discordant)**, and **`GSM8K` CoT (`13/50` vs `12/50`)**.
@@ -122,16 +132,18 @@ Mounting `scry` cartridges + zero-prompt `static_base_glue_dc_rwcf` **improves**
 | `5 × prompt_rms_baseline` stack | `151.5` |
 | **`5 × manifold_scry_3d` + `static_base_glue_dc_rwcf`** | **`142.6`** *(zero collateral damage)* |
 
-### 3.5 Cross-Donor Scaling Summary (`26B → 397B`, 5 Labs)
+### 3.5 Cross-Donor Scaling Summary (`26B → 512B`, 8 Donors Across 7 Labs)
 
 | MoE Donor | Total Size → OS Size | Architecture & Interface Law | Runtime Status |
 |---|---:|---|---|
 | **Alibaba `Qwen4-35B-A3B`** | `46 GB → 2.84 GB` (`6.2%`) | DeltaNet + QSA + 4-Bus HC (`split_bus` + `zero_masked`) | **Supported in standalone runtime + `scry_moe` atlas** |
-| **Google `Gemma-4-26B-A4B`** | `28 GB → 2.55 GB` | Post-Norm GeGLU Transformer (`kept_mass` law) | **`scry_moe` atlas supported**; runtime consolidation planned |
+| **Google `Gemma-4-26B-A4B`** | `28 GB → 2.55 GB` | Post-Norm GeGLU Transformer (`kept_mass` law) | **`scry_moe` atlas supported** (`Q=0.629`) |
 | **NVIDIA `Nemotron-3-30B-A3B`** | `30 GB → 2.35 GB` | 52L Mamba-2 SSM (`1-Stream Embed+Delta` law) | Verified research proof (`95.8%` Linux / `58.3%` Arabic, `0%` ctrl) |
 | **OpenAI `gpt-oss-120b`** | `63 GB → 2.39 GB` (`26.5×`) | No-shared-expert MoE (`renorm_if_hit` law) | Verified research proof (`91.7%` Arabic / `95.8%` stack, `0%` ctrl) |
-| **Alibaba `Qwen3.5-397B-A17B`** | `224 GB → 5.52 GB` (`2.5%`) | 60L Hybrid MoE (`14.7 MB` SVD-600 key, `40–58 tok/s`, zero-copy L1+L2 `os.pread`) | **Supported in standalone runtime + `28,672E` sparse `scry` graph** (`88.9%` 6-way; PPL `1,466 → 174.6`) |
+| **Alibaba `Qwen3.5-397B-A17B`** | `224 GB → 5.52 GB` (`2.5%`) | 60L Hybrid MoE (`14.7 MB` SVD-600 key, `40–58 tok/s`, zero-copy `os.pread` + remote HF Range) | **Supported in standalone runtime + `28,672E` sparse `scry`** (`22.8×` `r3d_raw` `kept_mass`; live `4B+397B` `VKORC1` flip) |
 | **Zhipu `GLM-5.3-Flash`** | `204 GB → 14.36 GB` | 4-stream mHC (`s0` semantic vs `s1–s3` verbatim) | Verified research proof (`66.7%` Arabic vs `-41.7 pp` `s3` ablation) |
+| **DeepSeek `DeepSeek-V4.1-Flash`** | `512 GB → 12.32 GB` (`41.5×`) | 4-stream Sinkhorn `mHC` (rotating Split-RAM `s2→s3`) + MXFP8/MXFP4 | **Supported in standalone runtime (`DeepSeekV41LoomRuntime`)**; remote-streamed in `151s` at `81.6 MB/s` |
+| **Simplified-Reasoning `SU-01`** | `32.5 GB → 1.64 GB` (`19.8×`) | 48L Qwen3-MoE (`6,144` SwiGLU experts, `renorm_if_hit`/`zero_masked`) | **Supported in standalone runtime (`Qwen3MoeLoomRuntime`) + `scry_moe` atlas** (record **`Q = 0.7704`** in `40.7s`) |
 
 ### 3.6 Round-Trip Co-Processor Dissociation (Greater Than the Sum of Its Parts)
 
@@ -159,12 +171,16 @@ python -m unittest discover -s tests -v
 pip install -e ".[mlx]"
 
 # 0. Quickest start: pull prebuilt LoomCore + .loomkey + scry cartridges from Hugging Face (SHA-256 verified)
-loom pull --host qwen35_4b --bundle scry   # recommended Co-Processor bundle (static Base-Glue + 6 manifold_scry_3d carts)
-loom pull --host olmo2_1b --bundle starter # compact starter (zero-prompt Base-Glue + Swahili scry cartridge)
-loom console --host olmo2_1b               # interactive cartridge deck (use --bundle chimera for 8-cart [R] toggle)
+loom pull --host qwen35_4b --bundle scry        # Co-Processor bundle (static Base-Glue + 6 manifold_scry_3d carts)
+loom pull --host qwen35_4b --bundle ai-research # AI-research stack (mech interp + ML math + GPU kernels + Base-Glue)
+loom pull --host olmo2_1b --bundle starter      # compact starter (zero-prompt Base-Glue + Swahili scry cartridge)
+loom console --host olmo2_1b                    # interactive cartridge deck (use --bundle chimera for 8-cart [R] toggle)
 
-# 1. Or stream-extract standalone LoomCore OS locally (< 3 GB RAM, zero 35B load)
+# 1. Or stream-extract standalone LoomCore OS locally (< 3 GB RAM) OR remotely from Hugging Face (zero full download!)
 loom extract-core --donor-dir /path/to/qwen4-mlx --out-dir ~/.cache/loom/LoomCore-qwen4
+loom remote-inspect mlx-community/Qwen3.5-397B-A17B-4bit
+loom remote-extract-core mlx-community/DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp --out-dir ~/.cache/loom/LoomCore-DeepSeek-V4.1-Flash
+loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit --manifest my_397b.json --out-dir my_397b.loomcart
 
 # 2. Scan reusable zero-prompt scry 3D MoE Atlas (Qwen4 SwiGLU or Gemma-4 GeGLU)
 loom scan-atlas --donor-dir /path/to/qwen4-mlx --out-dir /path/to/atlas
@@ -216,7 +232,8 @@ Set `LOOM_HOME` (default `~/.cache/loom`) or pass `--models-dir` to point `loom`
 
 ## Ecosystem & Attribution
 
-- **Paper:** [Reading Circuits from Static Weights](https://github.com/rogueweights/reading-circuits-from-static-weights) ([DOI: 10.5281/zenodo.25643571](https://doi.org/10.5281/zenodo.25643571))
+- **Paper #1:** [Reading Circuits from Static Weights](https://github.com/rogueweights/reading-circuits-from-static-weights) ([DOI: 10.5281/zenodo.25643571](https://doi.org/10.5281/zenodo.25643571))
+- **Paper #2:** [The Hidden Operating System Inside Large Language Models](https://doi.org/10.5281/zenodo.25676413) ([Zenodo Record 25676413](https://zenodo.org/record/25676413))
 - **Zero-Data Scanner:** [github.com/rogueweights/scry](https://github.com/rogueweights/scry)
 - **Weights & Showcase:** [huggingface.co/RogueWeights](https://huggingface.co/RogueWeights) · [rogueweights.com](https://rogueweights.com)
 - **License:** Apache-2.0 ([LICENSE](LICENSE)) · Upstream model attributions in [NOTICE](NOTICE) · Format spec in [SPEC.md](SPEC.md)

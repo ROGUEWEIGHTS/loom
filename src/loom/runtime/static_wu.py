@@ -67,45 +67,68 @@ def _dequant_weight_np(mod: Any) -> np.ndarray:
     return np.asarray(w32, dtype=np.float32)
 
 
-def load_or_build_static_wu_key(host_m: Any, host_tok: Any, rt: Any, cache_path: Path | None) -> tuple[Any, dict[str, Any]]:
-    """Load cached FP16 `M_wu` or compute zero-data static W_U Reverse Plato's Key across all shared token strings."""
+def load_or_build_static_wu_key(
+    host_m: Any,
+    host_tok: Any,
+    rt: Any,
+    cache_path: Path | None,
+    *,
+    use_monoid_prefix: bool = False,
+    prefix_weight: float = 0.25,
+    prefix_decay: float = 1.5,
+) -> tuple[Any, dict[str, Any]]:
+    """Load cached FP16 `M_wu` or compute zero-data static W_U Reverse Plato's Key across shared + monoid prefix strings."""
     import mlx.core as mx
+    from loom.runtime.monoid_wu import build_monoid_anchors, fit_monoid_static_wu_key_np, materialize_monoid_pairs
 
     if cache_path is not None and cache_path.is_file():
         z = np.load(cache_path, allow_pickle=False)
         m_wu = mx.array(z["M_wu"], dtype=mx.bfloat16)
         mx.eval(m_wu)
-        return m_wu, {"cached": True, "n_shared_tokens": int(z["n_shared_tokens"])}
+        meta = {"cached": True, "n_shared_tokens": int(z["n_shared_tokens"])}
+        if "n_prefix_tokens" in z.files:
+            meta["n_prefix_tokens"] = int(z["n_prefix_tokens"])
+        return m_wu, meta
 
     t0 = time.perf_counter()
-    h_str_to_id: dict[str, int] = {}
-    for tid in range(int(host_m.args.vocab_size)):
-        s = host_tok.decode([tid])
-        if s and "\ufffd" not in s and s not in h_str_to_id:
-            h_str_to_id[s] = tid
-    q_sh, h_sh = [], []
-    for qid in range(int(rt.model.args.vocab_size)):
-        try:
-            s = rt.tokenizer.decode([qid])
-        except Exception:
-            continue
-        hid = h_str_to_id.get(s)
-        if hid is not None:
-            q_sh.append(qid)
-            h_sh.append(hid)
-
+    anchors = build_monoid_anchors(
+        host_tok,
+        rt.tokenizer,
+        host_vocab_size=int(host_m.args.vocab_size),
+        donor_vocab_size=int(rt.model.args.vocab_size),
+        include_prefix=bool(use_monoid_prefix),
+    )
     h_head = host_m.model.embed_tokens if getattr(host_m.args, "tie_word_embeddings", False) else host_m.lm_head
-    u_h = _dequant_weight_np(h_head)[np.asarray(h_sh, dtype=np.int32)]
+    u_h_full = _dequant_weight_np(h_head)
     q_head = rt.model.embed_tokens if rt.lm.args.tie_word_embeddings else rt.lm.lm_head
-    u_q = _dequant_weight_np(q_head)[np.asarray(q_sh, dtype=np.int32)]
-    m_np, stats = fit_static_wu_key_np(u_h, u_q)
+    u_q_full = _dequant_weight_np(q_head)
+
+    if use_monoid_prefix and anchors.n_prefix > 0:
+        u_h, u_q, weights = materialize_monoid_pairs(
+            u_h_full, u_q_full, anchors, prefix_weight=prefix_weight, prefix_decay=prefix_decay
+        )
+        m_np, stats = fit_monoid_static_wu_key_np(u_h, u_q, weights, n_exact=anchors.n_exact)
+    else:
+        u_h = u_h_full[anchors.exact_host_ids]
+        u_q = u_q_full[anchors.exact_donor_ids]
+        m_np, stats = fit_static_wu_key_np(u_h, u_q)
+        stats["n_prefix_tokens"] = 0
+
     stats["elapsed_s"] = round(time.perf_counter() - t0, 1)
     if cache_path is not None:
         try:
-            np.savez(cache_path, M_wu=m_np.astype(np.float16), n_shared_tokens=np.array(stats["n_shared_tokens"], dtype=np.int32))
+            np.savez(
+                cache_path,
+                M_wu=m_np.astype(np.float16),
+                n_shared_tokens=np.array(stats["n_shared_tokens"], dtype=np.int32),
+                n_prefix_tokens=np.array(stats.get("n_prefix_tokens", 0), dtype=np.int32),
+            )
         except OSError:
             pass
     m_wu = mx.array(m_np, dtype=mx.bfloat16)
     mx.eval(m_wu)
-    print(f"[loom serve] Static W_U Reverse Key: {stats['n_shared_tokens']:,} shared tokens in {stats['elapsed_s']}s (cos={stats['cos']})", flush=True)
+    print(
+        f"[loom serve] Static W_U Reverse Key: {stats['n_shared_tokens']:,} exact + {stats.get('n_prefix_tokens', 0):,} monoid-prefix anchors in {stats['elapsed_s']}s (cos={stats['cos']})",
+        flush=True,
+    )
     return m_wu, stats

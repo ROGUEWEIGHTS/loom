@@ -8,7 +8,7 @@ All Loom packages are plain directories containing a human-readable `manifest.js
 
 | Package | Directory | Typical Size | Purpose |
 |---|---|---:|---|
-| **LoomCore OS** | `LoomCore-*/` | `2.84 GB` (Qwen4-35B Lite) · `5.52 GB` (Qwen3.5-397B) | Connected structural OS (`DeltaNet/QSA/4-HC` or 60L Hybrid MoE + shared expert + router gates + embed/lm_head) + optional `L00` verbatim tape forge. Auto-detected from `config.json` by `loom.runtime.arch.detect_core_arch`. |
+| **LoomCore OS** | `LoomCore-*/` | `1.64 GB` (SU-01) · `2.84 GB` (Qwen4) · `5.52 GB` (397B) · `12.32 GB` (DeepSeek-V4.1) | Connected structural OS (`DeltaNet/QSA/4-HC`, 60L Hybrid MoE, 48L Qwen3-MoE, or 4-mHC MXFP8 DeepSeek-V4.1) + optional `L00` verbatim tape forge. Auto-detected from `config.json` by `loom.runtime.arch.detect_core_arch`. |
 | **Plato's Key** | `*.loomkey/` | `54–96 MB` (FP16) · **`14.7 MB`** (SVD-600) | Per-bus ridge linear map (`W_key`, `W_scale`) or low-rank SVD-compressed factors (`U_r`, `Vt_r`, `U_scale`, `Vt_scale` via `loom compress-key`) projecting host taps onto donor buses at `L_cut`. |
 | **Knowledge Cartridge** | `*.loomcart/` | `906 MB` (`k=512` Q4) or `~253 MB` delta | Sparse routed expert weights (`experts.safetensors`), mandatory routing policy (`zero_masked`, `renorm_if_hit`, `kept_mass`), strict `discovery_mechanism` enum, disjoint `control_map`, and SHA-256 digests. |
 
@@ -25,6 +25,7 @@ All Loom packages are plain directories containing a human-readable `manifest.js
 | `static_scry_3d_blind` | Zero-prompt orthogonal-peeled unsupervised spectral + Louvain community discovery on static 3D weights. |
 | `manifold_scry_3d` | Unstructured natural raw `.txt` paragraphs run strictly through Standalone `LoomCore` OS (**0 Q&A templates, 0 donor forward passes**) projected onto the cached static `scry` 3D Atlas + `A_rw_dc`/`A_cf_dc` diffusion. |
 | `prompt_rms_baseline` | Explicitly-labeled comparator harvested via forward-pass activation RMS on few-shot prompts through the full donor model. |
+| `unstructured_router_only_baseline` | Explicitly-labeled ablation/baseline selecting experts strictly from unstructured-text router top-k probabilities without `scry` 3D geometry. |
 | `random_ctrl` | Layer-matched strictly disjoint random expert set for built-in causal falsification. |
 
 Legacy or misleading labels (e.g., `"dual_phase_scry"`) are rejected by `loom verify` and `validate_package`.
@@ -50,6 +51,7 @@ Legacy or misleading labels (e.g., `"dual_phase_scry"`) are rejected by `loom ve
 - **Base-Glue + Delta (`delta_of`):** `loom.pack.delta` factors redundant mid-depth glue into one shared `base_glue.loomcart/` plus per-domain deltas carrying `delta_of`, `delta_base_sha256`, and `base_expert_map` for bit-exact slicing.
 - **Automatic Router-Guided Cartridge Paging (`loom.runtime.{pager_index,pager,auto_pager}`):** Collects lazy top-$k$ router probabilities `(inds, scores)` from `LoomCore` with zero per-layer GPU sync, scores every library cartridge by `Base-Glue`-subtracted + IDF-weighted marginal `kept_mass` (with optional 1-hop static `scry` `A_rw_dc`/`A_cf_dc` lookahead), selects chimera stacks via greedy submodular set-cover, and swaps deltas mid-stream via an anti-thrashing EMA LRU bay without resetting KV/SSM cache.
 - **Zero-Shard-Load `os.pread` Store (`loom.runtime.nvme_store` & `loom pack-cart --fast-pread`):** Parses only safetensors JSON headers and reads contiguous expert byte ranges via `os.pread()` (`BF16`/`U32` bit-exact, `~1,000×` less disk I/O), enabling both `< 1 GB` RAM pure-CPU cartridge packing and per-prompt dynamic expert compilation (`PromptCompiledExpertPager` + `Qwen35LoomRuntime.mount_raw_tensors`).
+- **Zero-Full-Download HTTP-Range Streaming (`loom.pack.{remote_http,remote_stream}`):** Inspects safetensors JSON headers and streams only structural OS tensors (`loom remote-extract-core`) or sparse expert byte slices (`loom remote-pack-cart`) directly from Hugging Face HTTPS repos via persistent TLS keep-alive + CDN redirect caching + macro-batched HTTP Range reads (`55–81.6 MB/s`, `<256 MB` RAM).
 
 ---
 

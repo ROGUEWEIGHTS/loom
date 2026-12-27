@@ -162,6 +162,32 @@ def _load_cart_raw_arrays(cart_dir: Path) -> dict[str, mx.array]:
     return out
 
 
+def _gauge_balance_swiglu_mx(
+    w_up: mx.array,
+    w_down: mx.array,
+    *,
+    metric: str = "l2",
+    clip_scale: float = 1e4,
+) -> tuple[mx.array, mx.array]:
+    """Exact function-preserving monomial balancing W_up' = D W_up, W_down' = W_down D^{-1} per expert."""
+    wu = w_up.astype(mx.float32)    # (E, d_ff, D) or (d_ff, D)
+    wd = w_down.astype(mx.float32)  # (E, D, d_ff) or (D, d_ff)
+    if metric == "l2":
+        n_up = mx.sqrt(mx.sum(wu * wu, axis=-1))
+        n_down = mx.sqrt(mx.sum(wd * wd, axis=-2))
+    elif metric == "linf":
+        n_up = mx.max(mx.abs(wu), axis=-1)
+        n_down = mx.max(mx.abs(wd), axis=-2)
+    else:
+        raise ValueError(f"Unsupported gauge-balance metric {metric!r}; expected 'l2' or 'linf'")
+    valid = (n_up > 1e-12) & (n_down > 1e-12)
+    ratio = mx.where(valid, n_down / mx.maximum(n_up, 1e-12), mx.ones_like(n_up))
+    scales = mx.clip(mx.sqrt(ratio), 1.0 / float(clip_scale), float(clip_scale))
+    wu_bal = (wu * scales[..., None]).astype(mx.bfloat16)
+    wd_bal = (wd / scales[..., None, :]).astype(mx.bfloat16)
+    return wu_bal, wd_bal
+
+
 def compress_cartridge_q4(
     src_cart_dir: Path,
     out_dir: Path,
@@ -170,8 +196,10 @@ def compress_cartridge_q4(
     group_size: int = 64,
     src_bits: int | None = None,
     src_group_size: int | None = None,
+    gauge_balance: bool = False,
+    balance_metric: str = "l2",
 ) -> dict[str, Any]:
-    """Re-quantize a packed .loomcart/ to Q4 safetensors while preserving strict discovery_mechanism."""
+    """Re-quantize a packed .loomcart/ to Q4 safetensors (optionally with exact Kempf-Ness SwiGLU balancing)."""
     src_cart_dir, out_dir = Path(src_cart_dir).expanduser(), Path(out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
     m = json.loads((src_cart_dir / "manifest.json").read_text())
@@ -183,7 +211,27 @@ def compress_cartridge_q4(
 
     raw = _load_cart_raw_arrays(src_cart_dir)
     out_tensors: dict[str, mx.array] = {}
-    for p in sorted({k[: -len("_scales")] for k in raw if k.endswith("_scales")}):
+    prefixes = sorted({k[: -len("_scales")] for k in raw if k.endswith("_scales")})
+    handled: set[str] = set()
+    if gauge_balance:
+        layer_tags = sorted({p[: -len("_up_proj")] for p in prefixes if p.endswith("_up_proj") and f"{p[: -len('_up_proj')]}_down_proj" in prefixes})
+        for tag in layer_tags:
+            pu, pd = f"{tag}_up_proj", f"{tag}_down_proj"
+            fp_u = mx.dequantize(raw[f"{pu}_weight"], raw[f"{pu}_scales"], raw.get(f"{pu}_biases"), group_size=s_gs, bits=s_bits, mode=s_mode)
+            fp_d = mx.dequantize(raw[f"{pd}_weight"], raw[f"{pd}_scales"], raw.get(f"{pd}_biases"), group_size=s_gs, bits=s_bits, mode=s_mode)
+            wu_b, wd_b = _gauge_balance_swiglu_mx(fp_u, fp_d, metric=balance_metric)
+            for p_name, fp_bal in ((pu, wu_b), (pd, wd_b)):
+                res = mx.quantize(fp_bal, group_size=group_size, bits=bits, mode="affine")
+                qw, qsc, qbi = (res[0], res[1], res[2]) if len(res) == 3 else (res[0], res[1], None)
+                mx.eval(qw, qsc, *([qbi] if qbi is not None else []))
+                out_tensors[f"{p_name}_weight"], out_tensors[f"{p_name}_scales"] = qw, qsc
+                if qbi is not None:
+                    out_tensors[f"{p_name}_biases"] = qbi
+                handled.add(p_name)
+
+    for p in prefixes:
+        if p in handled:
+            continue
         qw, qsc, qbi = _requantize_triplet(
             raw[f"{p}_weight"], raw[f"{p}_scales"], raw.get(f"{p}_biases"),
             src_bits=s_bits, src_group_size=s_gs, src_mode=s_mode, dst_bits=bits, dst_group_size=group_size,
@@ -201,7 +249,10 @@ def compress_cartridge_q4(
 
     out_m = {
         **m, "weights_included": True, "weights_format": "safetensors",
-        "expert_quantization": {"bits": int(bits), "group_size": int(group_size), "mode": "affine"},
+        "expert_quantization": {
+            "bits": int(bits), "group_size": int(group_size), "mode": "affine",
+            **({"gauge_balanced": balance_metric} if gauge_balance else {}),
+        },
         "files": {"experts.safetensors": {"sha256": sha256_file(sf_path), "bytes": int(sf_path.stat().st_size)}},
     }
     (out_dir / "manifest.json").write_text(json.dumps(out_m, indent=2) + "\n")
