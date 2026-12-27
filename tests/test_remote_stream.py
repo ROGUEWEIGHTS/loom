@@ -63,8 +63,20 @@ class _RangeFixtureServer:
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, fmt: str, *args: object) -> None:
                 return
+
+            def do_HEAD(self) -> None:  # noqa: N802
+                rel = self.path.lstrip("/")
+                fp = (outer.root / rel).resolve()
+                if not fp.is_file() or outer.root.resolve() not in fp.parents:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(fp.stat().st_size))
+                self.end_headers()
 
             def do_GET(self) -> None:  # noqa: N802
                 rel = self.path.lstrip("/")
@@ -204,6 +216,7 @@ class TestRemoteStream(unittest.TestCase):
                 self.assertLess(reader.client.bytes_fetched, total_repo_bytes)
                 self.assertGreater(srv.range_hits, 4)
             finally:
+                reader.client.close()
                 srv.close()
 
     def test_per_expert_layout_remote_pack(self) -> None:
@@ -229,8 +242,9 @@ class TestRemoteStream(unittest.TestCase):
                     "expert_map": {"4": [1, 4]}, "control_map": {"4": [0, 2]},
                 }
                 cart_out = Path(td) / "ds.loomcart"
-                reader.pack_cartridge_remote(man_in, cart_out, projs=("down_proj",), attrs=("weight",))
+                cman = reader.pack_cartridge_remote(man_in, cart_out, projs=("down_proj",), attrs=("weight",))
                 validate_package(cart_out, strict_mechanism=True)
+                self.assertEqual(cman["expert_quantization"], {"bits": 16, "group_size": 0, "mode": "bf16"})
                 got = _read_safetensors(cart_out / "experts.safetensors")
                 expected = np.stack([arrays[1], arrays[4]], axis=0)
                 np.testing.assert_array_equal(
@@ -238,7 +252,29 @@ class TestRemoteStream(unittest.TestCase):
                     expected,
                 )
             finally:
+                reader.client.close()
                 srv.close()
+
+    def test_remote_http_auth_host_guard_and_open_range_200_slice(self) -> None:
+        from unittest.mock import patch
+        from loom.pack.remote_http import RemoteRangeClient
+
+        seen_hdrs: list[dict[str, str]] = []
+        class _FakeResp:
+            status = 200
+            def read(self): return b"0123456789"
+            def getheaders(self): return [("Content-Length", "10")]
+        class _FakeConn:
+            def request(self, method, path, headers): seen_hdrs.append(dict(headers))
+            def getresponse(self): return _FakeResp()
+            def close(self): pass
+
+        client = RemoteRangeClient("https://evil-huggingface.co/org/repo", token="secret-tok")
+        with patch.object(client, "_get_conn", return_value=_FakeConn()):
+            # Must NOT send HF Bearer token to lookalike domain evil-huggingface.co
+            raw = client.fetch_bytes("f.bin", start=4, end_inclusive=None)
+        self.assertEqual(raw, b"456789")
+        self.assertTrue(all("Authorization" not in h for h in seen_hdrs))
 
 
 if __name__ == "__main__":

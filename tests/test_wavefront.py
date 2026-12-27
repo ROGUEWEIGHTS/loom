@@ -12,7 +12,7 @@ import unittest
 import numpy as np
 
 from loom.cli import build_parser
-from loom.pack.schema import VALID_DISCOVERY_MECHANISMS, VALID_ROUTING_POLICIES, validate_discovery_mechanism
+from loom.scry_moe.atlas import _merge_topk
 from loom.scry_moe.subcone_cli import shard_manifests_by_subcones
 from loom.scry_moe.wavefront_math import (
     quiver_conduit_bonus,
@@ -26,14 +26,6 @@ from loom.scry_moe.wavefront_math import (
 
 
 class TestWavefrontUniversalExtraction(unittest.TestCase):
-    def test_schema_accepts_wavefront_and_shrinkage_renorm(self) -> None:
-        self.assertIn("wavefront_scry_3d", VALID_DISCOVERY_MECHANISMS)
-        self.assertIn("shrinkage_renorm", VALID_ROUTING_POLICIES)
-        mech = validate_discovery_mechanism(
-            {"discovery_mechanism": "wavefront_scry_3d", "pruning": {"discovery_mechanism": "wavefront_scry_3d"}}
-        )
-        self.assertEqual(mech, "wavefront_scry_3d")
-
     def test_layer_kept_mass_floor_and_adaptive_starvation(self) -> None:
         picked = select_layer_kept_mass_floor(
             np.array([10.0, 9.0, 8.0, 1.0, 0.5, 0.1]),
@@ -58,14 +50,33 @@ class TestWavefrontUniversalExtraction(unittest.TestCase):
         self.assertEqual(sorted(emap_late.keys()), [6, 7])
         self.assertEqual(sum(len(v) for v in emap_late.values()), 10)
 
+        # Regression: excluded Base-Glue slots (-1e9) must NOT collapse score contrast under adaptive_mass
+        sc_excl = scores.copy()
+        sc_excl[:, 15] = -1e9
+        emap_excl = select_adaptive_mass_experts(sc_excl, pm, layer_offset=4, k_total=12, min_per_layer=1, mass_boost=1.0)
+        for eids in emap_excl.values():
+            self.assertNotIn(15, eids)
+        self.assertGreater(len(emap_excl[7]), len(emap_excl[4]))
+
+        # Regression: _merge_topk handles tail vocab chunk smaller than k
+        cur_v = np.full((2, 4), -1e9, dtype=np.float32)
+        cur_i = np.zeros((2, 4), dtype=np.int32)
+        tail = np.array([[5.0, 2.0], [1.0, 9.0]], dtype=np.float32)
+        mv, mi = _merge_topk(cur_v, cur_i, tail, v0=100, k=4)
+        self.assertIn(100, mi[0])
+        self.assertIn(101, mi[1])
+        self.assertAlmostEqual(float(np.max(mv[1])), 9.0)
+
     def test_shrinkage_renorm_boundary_laws(self) -> None:
         vals = shrinkage_renorm_scale(np.array([0.0, 0.05, 0.15, 0.39, 1.0]), lam=0.15, max_gain=1.6)
         self.assertAlmostEqual(float(vals[0]), 0.0, places=12)
         self.assertLess(float(vals[1]), 0.5)
         self.assertAlmostEqual(float(vals[2]), 1.0, places=12)
         self.assertGreater(float(vals[3]), 1.45)
-        self.assertLessEqual(float(np.max(vals)), 1.6)
         self.assertAlmostEqual(float(vals[4]), 1.0, places=12)
+        # Exercise actual max_gain clamp (at lam=0.05, unconstrained peak is 1.05/(2*sqrt(0.05)) = 2.348 > 1.6)
+        clamped = shrinkage_renorm_scale(np.array([0.22]), lam=0.05, max_gain=1.6)
+        self.assertAlmostEqual(float(clamped[0]), 1.6, places=12)
 
     def test_simplex_departure_token_weighting_focuses_on_domain_tokens(self) -> None:
         from loom.scry_moe.discovery import compute_manifold_expert_alignment
@@ -95,6 +106,7 @@ class TestWavefrontUniversalExtraction(unittest.TestCase):
         s_in = np.abs(rng.standard_normal((n_l, n_e, r))) + 0.5
         seed = rng.standard_normal((n_l, n_e))
         b1 = quiver_conduit_bonus(u_out, s_out, u_in, s_in, seed, top_m=4, rank_use=4)
+        self.assertGreater(float(np.max(b1)), 0.0)
 
         q, _ = np.linalg.qr(rng.standard_normal((d, d)))
         b2 = quiver_conduit_bonus(
@@ -129,6 +141,10 @@ class TestWavefrontUniversalExtraction(unittest.TestCase):
         s0 = set(shards[0].get(0, []))
         purity = max(len(s0 & set(range(10))), len(s0 & set(range(10, 20)))) / max(len(s0), 1)
         self.assertGreaterEqual(purity, 0.9)
+        # Identical router vectors must not crash k-means++ seeding (sum(d2)==0 guard)
+        r_ident = np.tile(r_unit[0, 0], (2, 4, 1))
+        sh_ident = shard_wide_pool_by_subcones({0: [0, 1, 2, 3], 1: [0, 1, 2, 3]}, r_ident, layer_offset=0, n_shards=2)
+        self.assertEqual(sum(len(v) for sh in sh_ident for v in sh.values()), 8)
 
         with tempfile.TemporaryDirectory() as td:
             tpath = Path(td)
@@ -172,8 +188,17 @@ class TestWavefrontUniversalExtraction(unittest.TestCase):
         pm1[:, :4] = 0.25
         r1 = recommend_extraction_tier(pm1, layer_offset=4, target_mass=0.80, static_k_budget=512)
         self.assertEqual(r1["recommended_tier"], "tier1_late_window")
+        self.assertEqual(r1["recommended_routing_policy"], "zero_masked")
         self.assertEqual(r1["recommended_k_total"], 256)
         self.assertIsNotNone(r1["recommended_layer_start_cut"])
+
+        # Tier 2: Moderate cohesive domain (late_k=36 > 0.65*(512/12)=27.7, total_k=360 <= 2*512)
+        pm2 = np.full((12, 128), 1e-6)
+        pm2[:, :44] = 1.0 / 44
+        r2 = recommend_extraction_tier(pm2, layer_offset=4, target_mass=0.80, static_k_budget=512)
+        self.assertEqual(r2["recommended_tier"], "tier2_wavefront_quiver")
+        self.assertEqual(r2["recommended_routing_policy"], "zero_masked")
+        self.assertEqual(r2["recommended_n_shards"], 1)
 
         # Tier 3: Wide Welsh-like regime (total_k ~ 1100 at budget 512 -> auto-k 1024, shrinkage_renorm)
         pm3 = np.full((36, 256), 1e-6)

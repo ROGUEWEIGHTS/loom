@@ -117,6 +117,8 @@ def _cmd_discover_base_glue(args: argparse.Namespace) -> None:
             emap = select_budgeted_experts(scores, layer_offset=l0, n_layers=n_l, n_experts=n_e, k_total=args.k_total, min_per_layer=args.min_per_layer)
             pruning_extra = {"hodge_hole_fill": False}
     else:
+        if args.atlas is None:
+            raise ValueError("discover base-glue requires either --atlas or --sparse-graph")
         atlas = np.load(args.atlas)
         u_out, s_out, u_in, s_in, r_unit = atlas["u_out"], atlas["s_out"], atlas["u_in"], atlas["s_in"], atlas["r_unit"]
         l0, n_l, n_e = int(atlas["layer_indices"][0]), int(u_out.shape[0]), int(u_out.shape[1])

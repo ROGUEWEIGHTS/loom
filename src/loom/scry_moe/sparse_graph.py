@@ -79,9 +79,10 @@ def remove_layer_dc_fast(
         vec_rev = vec[:, :, ::-1].astype(np.float32)
         s_new = np.sqrt(ev_rev).astype(np.float32)
         u_new = np.einsum("edr,erq->edq", w_res, vec_rev, optimize=True)
-        u_new /= np.maximum(s_new[:, None, :], 1e-12)
+        valid = s_new > 1e-12
+        u_new = np.where(valid[:, None, :], u_new / np.maximum(s_new[:, None, :], 1e-12), 0.0)
         u_clean[li] = u_new.astype(np.float16)
-        s_clean[li] = s_new
+        s_clean[li] = np.where(valid, s_new, 0.0)
     return u_clean, s_clean, ret_frac
 
 

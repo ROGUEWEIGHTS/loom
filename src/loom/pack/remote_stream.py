@@ -251,7 +251,7 @@ class RemoteShardStreamReader:
     ) -> list[tuple[str, str, tuple[int, ...], list[tuple[str, int, int]]]]:
         """Build `(out_key, dtype_str, out_shape, [(shard, start, end_incl), ...])` for packed or per-expert layouts."""
         needed: list[str] = []
-        entries: list[tuple[int, str, str, list[int]]] = []
+        entries: list[tuple[int, str, str, list[int], str]] = []
         sub = {"switch_mlp": "mlp.switch_mlp", "ffn_experts": "ffn.experts", "packed_experts": "mlp.experts"}.get(self.expert_layout, "mlp.switch_mlp")
         for li, eids in sorted((int(k), sorted({int(e) for e in v})) for k, v in expert_map.items()):
             if not eids:
@@ -259,26 +259,28 @@ class RemoteShardStreamReader:
             for p in projs:
                 for a in attrs:
                     if self.expert_layout == "per_expert":
-                        ks = [f"{self.layer_prefix}{li}.mlp.experts.{e}.{p}.{a}" for e in eids]
-                        if all(k in self.weight_map for k in ks):
-                            needed.extend(ks)
-                            entries.append((li, p, a, eids))
+                        for cand_sub in ("mlp.experts", "ffn.experts"):
+                            ks = [f"{self.layer_prefix}{li}.{cand_sub}.{e}.{p}.{a}" for e in eids]
+                            if all(k in self.weight_map for k in ks):
+                                needed.extend(ks)
+                                entries.append((li, p, a, eids, cand_sub))
+                                break
                     else:
                         k = f"{self.layer_prefix}{li}.{sub}.{p}.{a}"
                         if k in self.weight_map:
                             needed.append(k)
-                            entries.append((li, p, a, eids))
+                            entries.append((li, p, a, eids, sub))
 
         metas = self.get_tensor_meta(needed)
         plan: list[tuple[str, str, tuple[int, ...], list[tuple[str, int, int]]]] = []
-        for li, p, a, eids in entries:
+        for li, p, a, eids, esub in entries:
             out_key = f"L{li}_{p}_{a}"
             if self.expert_layout == "per_expert":
-                ms = [metas[f"{self.layer_prefix}{li}.mlp.experts.{e}.{p}.{a}"] for e in eids]
+                ms = [metas[f"{self.layer_prefix}{li}.{esub}.{e}.{p}.{a}"] for e in eids]
                 ranges = [(m.shard_name, m.data_start, m.data_start + m.nbytes - 1) for m in ms]
                 plan.append((out_key, ms[0].dtype_str, (len(eids), *ms[0].shape), ranges))
             else:
-                m = metas[f"{self.layer_prefix}{li}.{sub}.{p}.{a}"]
+                m = metas[f"{self.layer_prefix}{li}.{esub}.{p}.{a}"]
                 row_nbytes = m.nbytes // m.shape[0]
                 ranges, i, n = [], 0, len(eids)
                 while i < n:
@@ -349,17 +351,18 @@ class RemoteShardStreamReader:
                 if progress_cb is not None:
                     progress_cb(idx, n_plan, bytes_written)
 
-        q_cfg = {**self.config.get("quantization", {}), **(manifest_in.get("expert_quantization") or {})}
+        q_cfg = {**(self.config.get("quantization") or {}), **(manifest_in.get("expert_quantization") or {})}
+        has_scales = any(out_key.endswith("_scales") for out_key, _, _, _ in plan)
+        deq = {"bits": 4, "group_size": 64, "mode": "affine"} if (q_cfg or has_scales) else {"bits": 16, "group_size": 0, "mode": "bf16"}
+        eq_meta = {"bits": int(q_cfg.get("bits", deq["bits"])), "group_size": int(q_cfg.get("group_size", deq["group_size"])), "mode": str(q_cfg.get("mode", deq["mode"]))}
         pruning = {**(manifest_in.get("pruning") or {}), "k_kept": sum(len(v) for v in emap_int.values()), "discovery_mechanism": mech}
         out_manifest: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION, "kind": "loomcart",
             "domain_id": str(manifest_in.get("domain_id") or out_dir.stem),
             "discovery_mechanism": mech, "routing_policy": str(manifest_in.get("routing_policy", "zero_masked")),
             "donor": dict(manifest_in.get("donor") or {"donor_id": self.repo_or_url}),
-            "pruning": pruning, "weights_included": True,
-            "expert_quantization": {"bits": int(q_cfg.get("bits", 4)), "group_size": int(q_cfg.get("group_size", 64)), "mode": str(q_cfg.get("mode", "affine"))},
-            "expert_map": {str(k): v for k, v in emap_int.items()},
-            "control_map": {str(k): v for k, v in cmap_int.items()},
+            "pruning": pruning, "weights_included": True, "expert_quantization": eq_meta,
+            "expert_map": {str(k): v for k, v in emap_int.items()}, "control_map": {str(k): v for k, v in cmap_int.items()},
             "remote_stream_stats": {"source_repo": self.repo_or_url, "elapsed_s": round(time.perf_counter() - t0, 2), **self.client.stats()},
             "files": {"experts.safetensors": {"sha256": sha256_file(sf_path), "bytes": int(sf_path.stat().st_size)}},
         }
@@ -378,18 +381,15 @@ def add_remote_stream_subcommands(sub: argparse._SubParsersAction) -> None:
         p.add_argument("--revision", default="main")
         p.add_argument("--cache-dir", type=Path, default=None)
         p.add_argument("--workers", type=int, default=12)
-
     p = sub.add_parser("remote-inspect", help="Header-only remote inspection of any HF MoE (0 weight bytes)")
     _common(p)
     p.set_defaults(func=lambda a: print(json.dumps(RemoteShardStreamReader(a.repo, revision=a.revision, cache_dir=a.cache_dir, max_workers=a.workers).inspect_remote(), indent=2)))
-
     p = sub.add_parser("remote-extract-core", help="Stream ONLY the ~2-15 GB LoomCore OS directly from HF")
     _common(p)
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--donor-id", default=None)
     p.add_argument("--strip-prefix", default="")
     p.set_defaults(func=lambda a: print(json.dumps(RemoteShardStreamReader(a.repo, revision=a.revision, cache_dir=a.cache_dir, max_workers=a.workers).extract_structural_os(a.out_dir, donor_id=a.donor_id, strip_prefix=a.strip_prefix), indent=2)))
-
     p = sub.add_parser("remote-pack-cart", help="Stream ONLY selected sparse experts from HF -> .loomcart/")
     _common(p)
     p.add_argument("--manifest", type=Path, required=True)

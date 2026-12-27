@@ -1,4 +1,4 @@
-# Depends on: __future__, concurrent.futures, http.client, json, os, pathlib, ssl, struct, threading, time, typing, urllib.{error,parse,request}.
+# Depends on: __future__, concurrent.futures, http.client, json, os, pathlib, ssl, struct, threading, time, typing, urllib.{error,parse}.
 # Provides: Pure-CPU stdlib `RemoteRangeClient` for Hugging Face & generic HTTP(S) byte-range safetensors streaming with persistent TLS keep-alive pooling, cached CDN redirect resolution, header caching, retries, and parallel range fetches.
 """Pure-CPU HTTP(S) byte-range client with keep-alive pooling & CDN redirect caching."""
 
@@ -16,7 +16,6 @@ import time
 from typing import Any, Callable, Sequence
 import urllib.error
 import urllib.parse
-import urllib.request
 
 _DEFAULT_HF_HOST = "https://huggingface.co"
 _CDN_TTL_S = 900.0
@@ -75,6 +74,7 @@ class RemoteRangeClient:
         self._ssl_ctx = ssl.create_default_context()
         self._tls = threading.local()
         self._lock = threading.Lock()
+        self._all_conns: list[http.client.HTTPConnection] = []
         self._hdr_cache: dict[str, tuple[int, dict[str, Any]]] = {}
         self._resolved_urls: dict[str, tuple[str, float]] = {}
         self.bytes_fetched: int = 0
@@ -97,7 +97,22 @@ class RemoteRangeClient:
             else:
                 conn = http.client.HTTPConnection(host, port, timeout=self.timeout)
             conns[key] = conn
+            with self._lock:
+                self._all_conns.append(conn)
         return conn
+
+    def close(self) -> None:
+        with self._lock:
+            conns = list(self._all_conns)
+            self._all_conns.clear()
+        for c in conns:
+            try:
+                c.close()
+            except Exception:
+                pass
+        tls_conns = getattr(self._tls, "conns", None)
+        if tls_conns:
+            tls_conns.clear()
 
     def _drop_conn(self, scheme: str, host: str, port: int | None) -> None:
         conns = getattr(self._tls, "conns", None)
@@ -115,7 +130,8 @@ class RemoteRangeClient:
         scheme, host, port = p.scheme.lower(), p.hostname or "", p.port
         path = p.path + (f"?{p.query}" if p.query else "")
         req_hdrs = {"User-Agent": "rogueweights-loom-remote-stream/1.1", "Connection": "keep-alive", **headers}
-        if self.token and host.lower().endswith("huggingface.co") and "Authorization" not in req_hdrs:
+        host_l = host.lower()
+        if self.token and (host_l == "huggingface.co" or host_l.endswith(".huggingface.co")) and "Authorization" not in req_hdrs:
             req_hdrs["Authorization"] = f"Bearer {self.token}"
         for tried_fresh in (False, True):
             conn = self._get_conn(scheme, host, port)
@@ -187,8 +203,12 @@ class RemoteRangeClient:
                     raise urllib.error.HTTPError(cur, status, f"HTTP {status}", rh, None)  # type: ignore[arg-type]
                 if status not in (200, 206):
                     raise IOError(f"HTTP {status} for {rel_path}")
-                if start is not None and status == 200 and expected is not None and len(raw) > expected:
-                    raw = raw[int(start) : int(end_inclusive) + 1]
+                if start is not None and status == 200:
+                    if end_inclusive is not None:
+                        if len(raw) > expected:
+                            raw = raw[int(start) : int(end_inclusive) + 1]
+                    elif int(start) > 0:
+                        raw = raw[int(start) :]
                 if expected is not None and len(raw) != expected:
                     raise IOError(f"Short range read for {rel_path}[{start}:{end_inclusive}]: got {len(raw)} != {expected}")
                 with self._lock:

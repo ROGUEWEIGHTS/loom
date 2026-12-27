@@ -284,6 +284,7 @@ def discover_wavefront_manifest(
         )
 
     excluded_glue_k = 0
+    bg_emap_int: dict[int, list[int]] = {}
     if exclude_base_glue is not None:
         bp = Path(exclude_base_glue).expanduser()
         if bp.is_dir():
@@ -291,7 +292,9 @@ def discover_wavefront_manifest(
         bg_emap = json.loads(bp.read_text(encoding="utf-8"))["expert_map"]
         sc_2d = sc_2d.copy()
         for l_str, eids in bg_emap.items():
-            li_rel = int(l_str) - l0
+            li_int = int(l_str)
+            bg_emap_int[li_int] = [int(e) for e in eids]
+            li_rel = li_int - l0
             if 0 <= li_rel < n_l:
                 for e in eids:
                     sc_2d[li_rel, int(e)] = -1e9
@@ -319,7 +322,7 @@ def discover_wavefront_manifest(
             k_total=eff_k, min_per_layer=min_per_layer,
             static_glue_scores=glue_sc, glue_quota=glue_quota,
         )
-    cmap = make_layer_matched_random_control(emap, n_experts=n_e, seed=seed)
+    cmap = make_layer_matched_random_control(emap, n_experts=n_e, seed=seed, forbidden_maps=[bg_emap_int] if bg_emap_int else None)
 
     manifest = {
         "schema_version": SCHEMA_VERSION,

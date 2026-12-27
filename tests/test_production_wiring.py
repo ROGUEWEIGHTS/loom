@@ -1,9 +1,11 @@
-# Depends on: json, pathlib, struct, tempfile, unittest, numpy, safetensors.numpy, loom.{cli,pack,runtime}.
+# Depends on: contextlib, io, json, pathlib, struct, tempfile, unittest, numpy, safetensors.numpy, loom.{cli,pack,runtime}.
 # Provides: Production wiring unit tests for CartridgePager isotypical_beta routing, lossless Isogeny Bridge delta packing & dependency round-trip, and `loom discover base-glue --hodge-hole-fill` CLI integration.
 """Integration tests for production wiring of isotypical routing, Hodge hole-fill, and isogeny deltas."""
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import struct
@@ -11,7 +13,7 @@ import tempfile
 import unittest
 
 import numpy as np
-from safetensors.numpy import save_file
+from safetensors.numpy import load_file, save_file
 
 from loom.cli import build_parser
 from loom.pack.fast_pack import pack_cartridge_pread
@@ -56,19 +58,25 @@ def _make_mock_cart(root: Path, dom: str, expert_map: dict[int, list[int]]) -> P
 
 class TestProductionWiring(unittest.TestCase):
     def test_pager_isotypical_beta_separates_siblings(self) -> None:
+        # Arabic has 4 shared slots (0..3) + 4 extra slots (4..7); Swahili has the 4 shared slots (0..3) + 2 unique (12,13).
+        # Query hits shared slots + Arabic's 4..7 weakly while spiking Swahili's unique 12..13:
+        # baseline IDF (isotypical_beta=0) picks Arabic; isotypical_beta=1.0 suppresses shared sibling overlap and picks Swahili.
         entries = [
-            CartridgeEntry("arabic_vocab", None, {0: tuple(range(10)) + (10, 11)}),
-            CartridgeEntry("swahili_vocab", None, {0: tuple(range(10)) + (12, 13)}),
-            CartridgeEntry("finnish_vocab", None, {0: tuple(range(10)) + (14, 15)}),
+            CartridgeEntry("arabic_vocab", None, {0: (0, 1, 2, 3, 4, 5, 6, 7)}),
+            CartridgeEntry("swahili_vocab", None, {0: (0, 1, 2, 3, 12, 13)}),
+            CartridgeEntry("finnish_vocab", None, {0: (0, 1, 2, 3, 14, 15)}),
             CartridgeEntry("elder_runes", None, {0: (18, 19)}),
         ]
         idx = CartridgeLibraryIndex(entries, layer_start=0, num_layers=1, num_experts=20)
-        pager = CartridgePager(idx, max_active=1, mount_threshold=0.01, isotypical_beta=1.0)
         m = np.zeros(20, dtype=np.float32)
-        m[:10] = 0.05
-        m[12:14] = 0.30
-        dec = pager.observe(m, is_prefill=True)
-        self.assertEqual(dec.active_domains, ("swahili_vocab",))
+        m[0:4] = 0.08
+        m[4:8] = 0.09
+        m[12:14] = 0.14
+        m[18:20] = 0.01  # nonzero decoy noise
+        p_base = CartridgePager(idx, max_active=1, mount_threshold=0.01, isotypical_beta=0.0)
+        p_iso = CartridgePager(idx, max_active=1, mount_threshold=0.01, isotypical_beta=1.0)
+        self.assertEqual(p_base.observe(m, is_prefill=True).active_domains, ("arabic_vocab",))
+        self.assertEqual(p_iso.observe(m, is_prefill=True).active_domains, ("swahili_vocab",))
 
     def test_pack_isogeny_bridge_deltas_roundtrip_and_savings(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -76,10 +84,22 @@ class TestProductionWiring(unittest.TestCase):
             c1 = _make_mock_cart(root / "src", "swahili", {4: [0, 1, 2, 3, 10]})
             c2 = _make_mock_cart(root / "src", "finnish", {4: [0, 1, 2, 3, 11]})
             c3 = _make_mock_cart(root / "src", "arabic", {4: [0, 1, 2, 3, 12]})
-            rep = pack_isogeny_bridge_deltas([c1, c2, c3], root / "out", bridge_name="langs_bridge.loomcart")
+            out = root / "out"
+            rep = pack_isogeny_bridge_deltas([c1, c2, c3], out, bridge_name="langs_bridge.loomcart")
             self.assertEqual(rep["base_k"], 4)
             self.assertGreater(rep["byte_savings_pct"], 30.0)
             self.assertEqual(rep["resolved_load_entries"], 4)  # 1 bridge + 3 deltas
+
+            # Verify bit-exact tensor roundtrip by reconstructing swahili from bridge + delta
+            b_man = json.loads((out / "langs_bridge.loomcart" / "manifest.json").read_text())
+            d_man = json.loads((out / "swahili.loomcart" / "manifest.json").read_text())
+            b_t = load_file(str(out / "langs_bridge.loomcart" / "experts.safetensors"))
+            d_t = load_file(str(out / "swahili.loomcart" / "experts.safetensors"))
+            by_id = {e: b_t["L4_gate_proj_weight"][i] for i, e in enumerate(b_man["expert_map"]["4"])}
+            by_id.update({e: d_t["L4_gate_proj_weight"][i] for i, e in enumerate(d_man["expert_map"]["4"])})
+            self.assertEqual(sorted(by_id.keys()), [0, 1, 2, 3, 10])
+            for e in (0, 1, 2, 3, 10):
+                np.testing.assert_array_equal(by_id[e], np.full((16, 16), float(400 + e), dtype=np.float32))
 
             reg_mock = {"names": ["a", "b"], "gram_matrix": np.array([[1.0, 0.05], [0.05, 1.0]])}
             st = stackability_report_for_domains(reg_mock, ["a", "b"])
@@ -114,10 +134,23 @@ class TestProductionWiring(unittest.TestCase):
                 "--k-total", "12",
                 "--out-manifest", str(out_m),
             ])
-            args.func(args)
+            with redirect_stdout(io.StringIO()):
+                args.func(args)
             man = json.loads(out_m.read_text())
+            self.assertEqual(man["discovery_mechanism"], "static_scry_3d_dc")
             self.assertTrue(man["pruning"]["hodge_hole_fill"])
             self.assertEqual(man["pruning"]["k_kept"], 12)
+            self.assertEqual(sum(len(v) for v in man["expert_map"].values()), 12)
+            for l_str, eids in man["expert_map"].items():
+                self.assertTrue(set(eids).isdisjoint(man["control_map"][l_str]))
+            self.assertTrue(np.isfinite(man["pruning"]["chi_gain"]))
+            self.assertTrue(np.isfinite(man["pruning"]["riemann_roch_chi"]))
+            self.assertGreaterEqual(man["pruning"]["betti0"], 1)
+
+            # Missing both --atlas and --sparse-graph must raise ValueError cleanly
+            bad_args = parser.parse_args(["discover", "base-glue", "--out-manifest", str(root / "bad.json")])
+            with self.assertRaises(ValueError):
+                bad_args.func(bad_args)
 
     def test_fused_bf16_pread_and_pack_cartridge(self) -> None:
         with tempfile.TemporaryDirectory() as td:

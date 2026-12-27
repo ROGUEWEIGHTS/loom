@@ -222,6 +222,9 @@ class Dory2CoProcessorStreamer:
                         mc = self._step_qwen(self.rt_cart, q_new, s012_all, c_cache, offset=0)
                         last_dh = (mc - mb).astype(mx.bfloat16)
                         q_prev = q_new
+                    elif kind == "resync":
+                        last_dh = mx.zeros_like(last_dh)
+                        q_prev = q_new
                     a_step = self.alpha_wu if (step + 1) < 64 else (0.5 * self.alpha_wu)
                     delta = (a_step * (last_dh @ self.M_wu)).astype(h_pn_last.dtype)
                     tok = int(mx.argmax(self.dory_m.project_logits(h_pn_last + delta[None, None, :])[0, 0, :]).item())

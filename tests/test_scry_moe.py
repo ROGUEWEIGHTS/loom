@@ -69,24 +69,32 @@ class TestScryMoeMath(unittest.TestCase):
         s_out = np.tile(np.array([5.0, 2.0, 1.0, 0.5], dtype=np.float32), (n_l, n_e, 1))
         s_in = s_out.copy()
         r_unit = rng.standard_normal((n_l, n_e, d_model)).astype(np.float32)
+        r_unit[:, :, 0] += 8.0  # plant strong DC axis along dim 0
         r_unit /= np.linalg.norm(r_unit, axis=-1, keepdims=True)
 
         uo_dc, so_dc, ret = remove_layer_dc_directions(u_out, s_out, n_dc=1)
         self.assertLess(float(np.max(np.abs(uo_dc[:, :, 0, :] * (so_dc > 1e-6)))), 0.1)
         self.assertLess(float(np.mean(ret)), 0.5)
         r_dc = remove_layer_router_dc(r_unit, n_dc=1)
-        self.assertEqual(r_dc.shape, r_unit.shape)
+        self.assertLess(float(np.max(np.abs(r_dc[:, :, 0]))), 0.15)
+        np.testing.assert_allclose(np.linalg.norm(r_dc, axis=-1), 1.0, atol=1e-4)
 
         g = build_dc_cleaned_circuit_graph(u_out, s_out, u_in, s_in, r_unit, n_dc_subspace=1, n_dc_router=1, rank_cf=4)
         self.assertEqual(float(np.max(g["a_rw_dc"][0:n_e, 0:n_e])), 0.0)
         self.assertEqual(float(np.max(g["a_cf_dc"][2 * n_e :, : 2 * n_e])), 0.0)
-        glue_scores = predict_static_base_glue(g["a_rw_dc"], g["a_cf_dc"], n_l, n_e)
-        self.assertEqual(glue_scores.shape, (n_l * n_e,))
+        # Plant a clear out-degree hub at node 3 and verify predict_static_base_glue ranks it #1
+        a_hub = g["a_rw_dc"].copy()
+        a_hub[3, n_e:] = 5.0
+        glue_scores = predict_static_base_glue(a_hub, g["a_cf_dc"], n_l, n_e)
+        self.assertEqual(int(np.argmax(glue_scores)), 3)
 
         wb = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]])
         rb = np.array([[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]])
         bc = bus_compatibility_matrix(wb, rb)
-        self.assertAlmostEqual(float(np.mean([bc[0, 1], bc[0, 2], bc[1, 2]])), 1.0, places=6)
+        self.assertAlmostEqual(float(bc[0, 1]), 1.5, places=6)
+        self.assertAlmostEqual(float(bc[0, 2]), 1.5, places=6)
+        self.assertAlmostEqual(float(bc[1, 2]), 0.0, places=6)
+        self.assertEqual(float(np.max(np.tril(bc))), 0.0)
 
         res = eval_binary_ranking(np.array([1, 1, 0, 0]), np.array([0.9, 0.8, 0.2, 0.1]), top_k=2)
         self.assertEqual(res["roc_auc"], 1.0)
@@ -128,11 +136,19 @@ class TestScryMoeMath(unittest.TestCase):
         self.assertEqual(blind["discovery_mechanism"], "static_scry_3d_blind")
         self.assertGreater(blind["modularity_q"], 0.55)
         self.assertEqual(sorted(c["size"] for c in blind["communities"]), [15, 15, 15])
+        # Verify exact cluster purity against the 3 planted modules (e=3..7, 8..12, 13..17)
+        planted = [set(range(3 + m * 5, 3 + (m + 1) * 5)) for m in range(3)]
+        found_sets = [{e for li, e in c["expert_pairs"] if li == 4} for c in blind["communities"]]
+        for ps in planted:
+            self.assertIn(ps, found_sets)
 
-        wu_ids = np.tile(np.arange(4, dtype=np.int32), (n_l, n_e, 1))
+        wu_ids = np.zeros((n_l, n_e, 4), dtype=np.int32)
+        for m in range(3):
+            wu_ids[:, 3 + m * 5 : 3 + (m + 1) * 5, :] = np.arange(10 * (m + 1), 10 * (m + 1) + 4, dtype=np.int32)
         labeled = auto_label_communities_from_wu(blind["communities"], wu_ids)
         self.assertEqual(len(labeled), 3)
-        self.assertTrue(all("top_wu_tokens" in c for c in labeled))
+        top_tokens = {c["top_wu_tokens"][0]["id"] for c in labeled}
+        self.assertEqual(top_tokens, {10, 20, 30})
 
     def test_manifold_scry_3d_and_budgeted_controls(self):
         rng = np.random.default_rng(31)
@@ -155,15 +171,22 @@ class TestScryMoeMath(unittest.TestCase):
         a_rw = compute_router_wake_matrix(u_in, s_in, r_unit)
         a_cf = compute_content_feed_matrix(u_in, s_in, u_in, s_in)
         diffused = diffuse_manifold_on_scry_graph(aligned["local_potential"], a_rw, a_cf)
-        self.assertEqual(diffused.shape, (n_l * n_e,))
+        self.assertEqual(int(np.argmax(diffused[:n_e])), 2)
         prop = propagate_scry_circuit_scores(a_rw, a_cf, diffused, diffused, diffused)
-        self.assertEqual(prop.shape, (n_l * n_e,))
+        self.assertEqual(int(np.argmax(prop[:n_e])), 2)
 
-        rtr_base = score_unstructured_router_only_baseline(rng.uniform(size=(n_l, n_e)), rng.uniform(size=(n_l, n_e)))
-        self.assertEqual(rtr_base.shape, (n_l * n_e,))
+        p_dom = np.full((n_l, n_e), 0.05)
+        p_neu = np.full((n_l, n_e), 0.05)
+        p_dom[0, 5] = 0.65
+        rtr_base = score_unstructured_router_only_baseline(p_dom, p_neu)
+        self.assertEqual(int(np.argmax(rtr_base)), 5)
 
         emap = select_budgeted_experts(diffused, layer_offset=4, n_layers=n_l, n_experts=n_e, k_total=6, min_per_layer=2)
+        self.assertEqual(sorted(emap.keys()), [4, 5])
         self.assertEqual(sum(len(v) for v in emap.values()), 6)
+        self.assertGreaterEqual(len(emap[4]), 2)
+        self.assertGreaterEqual(len(emap[5]), 2)
+        self.assertIn(2, emap[4])
         ctrl = make_layer_matched_random_control(emap, n_experts=n_e, seed=9)
         for li, eids in emap.items():
             self.assertEqual(len(ctrl[li]), len(eids))

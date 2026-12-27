@@ -72,7 +72,10 @@ def select_adaptive_mass_experts(
     if not active_layers:
         return {}
 
-    sc_shift = sc - float(np.min(sc[active_layers])) + 1e-6
+    valid_sc = sc[active_layers]
+    non_excl = valid_sc[valid_sc > -1e8]
+    min_sc = float(np.min(non_excl)) if non_excl.size else float(np.min(valid_sc))
+    sc_shift = np.where(sc > -1e8, sc - min_sc + 1e-6, -1e9)
     chosen: list[set[int]] = [set() for _ in range(n_l)]
     kept_mass = np.zeros(n_l, dtype=np.float64)
     row_tot = np.maximum(np.sum(pm, axis=1), 1e-12)
@@ -254,7 +257,8 @@ def shard_wide_pool_by_subcones(
     centers[0] = emb[int(rng.integers(0, n))]
     for ci in range(1, k):
         d2 = np.min(np.sum((emb[:, None, :] - centers[None, :ci, :]) ** 2, axis=-1), axis=1)
-        probs = d2 / max(float(np.sum(d2)), 1e-12)
+        tot_d2 = float(np.sum(d2))
+        probs = (d2 / tot_d2) if tot_d2 > 1e-12 else (np.ones(n, dtype=np.float64) / float(n))
         centers[ci] = emb[int(rng.choice(n, p=probs))]
 
     labels = np.zeros(n, dtype=np.int32)

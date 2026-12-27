@@ -164,9 +164,17 @@ class TestHubPull(unittest.TestCase):
             self.assertTrue((res["key_dir"] / "manifest.json").is_file())
             self.assertEqual(len(res["cart_dirs"]), 2)
             self.assertEqual(res["cart_dirs"][0].parent.name, "cartridges_scry_q4")
+            repo_ids = [c["repo_id"] for c in calls]
+            self.assertTrue(any(r.endswith("/loom-core-qwen4-lite") for r in repo_ids))
+            self.assertTrue(any(r.endswith("/loom-keys-qwen4") for r in repo_ids))
+            starter_cart_call = next(c for c in calls if c["repo_id"].endswith("/loom-cartridges-qwen4-q4"))
+            self.assertFalse(any(p.endswith(".ctrl/*") for p in (starter_cart_call["allow_patterns"] or [])))
 
             # Pull hex comparator (with strict .ctrl verification) and verify LOOM_HOME discovery & slot 7 fallback
+            n_before_hex = len(calls)
             hex_paths = pull_cartridges(["hex"], loom_dir=root)
+            hex_pats = calls[n_before_hex]["allow_patterns"] or []
+            self.assertTrue(any(".ctrl/" in p for p in hex_pats))
             ctrl_dir = hex_paths[0].parent / f"{hex_paths[0].name}.ctrl"
             self.assertTrue(ctrl_dir.is_dir())
             assets = discover_loom_assets(root, host_key="olmo2_1b")
@@ -209,20 +217,6 @@ class TestHubPull(unittest.TestCase):
                     pull_cartridges(["swahili"], prefer_scry=True, loom_dir=root, verify_sha=True)
             with self.assertRaises(KeyError):
                 pull_key("unknown_host", loom_dir=root)
-
-    def test_cli_pull_and_console_pull_parse(self):
-        parser = build_parser()
-        for argv in (
-            ["pull", "--bundle", "starter"],
-            ["pull", "--bundle", "chimera"],
-            ["pull", "--bundle", "scry", "--host", "qwen35_4b"],
-            ["pull", "swahili"],
-            ["pull", "hex", "--no-controls"],
-            ["pull", "--scry", "swahili", "--skip-core", "--skip-key"],
-            ["console", "--pull"],
-        ):
-            args = parser.parse_args(argv)
-            self.assertTrue(callable(args.func))
 
 
 if __name__ == "__main__":

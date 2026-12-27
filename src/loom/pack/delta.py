@@ -303,7 +303,7 @@ def pack_base_and_delta_cartridges(
     if base_glue_cart is not None:
         bg_dir = Path(base_glue_cart)
         bg_m = json.loads((bg_dir / "manifest.json").read_text())
-        bg_mech = validate_discovery_mechanism(bg_m)
+        validate_discovery_mechanism(bg_m)
         fixed_base_map = _normalize_expert_map(bg_m["expert_map"])
         base_name = bg_dir.name
         base_dir = out_dir / base_name
@@ -332,7 +332,7 @@ def pack_base_and_delta_cartridges(
             "category": "shared_glue",
             "description": f"Shared experts occurring in >= {min_freq} of {len(sources)} cartridges",
             "donor": sources[0][1]["donor"],
-            "routing_policy": "zero_masked",
+            "routing_policy": str(sources[0][1].get("routing_policy", "zero_masked")),
             "expert_quantization": q_spec,
             "weights_included": True,
             "pruning": {"discovery_mechanism": bg_mech, "min_freq": int(min_freq), "k_kept": base_k},

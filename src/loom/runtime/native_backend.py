@@ -94,7 +94,7 @@ class LiveNativeCoreBackend:
             return {"auto_page": False, "max_active": self.pager.max_active, "active_cartridges": list(self.active_manual)}
 
     def stream_chat(self, req: ChatRequest) -> tuple[Iterator[str], dict[str, Any]]:
-        prompt = format_chat_prompt(req.messages, tokenizer=self.rt.tokenizer)
+        prompt = format_chat_prompt(req.messages)
         meta: dict[str, Any] = {
             "active_cartridges": list(self.active_manual), "page_events": [],
             "prompt_tokens": len(self.rt.tokenizer.encode(prompt, add_special_tokens=False)),

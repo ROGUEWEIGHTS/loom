@@ -131,6 +131,9 @@ class DarkLayerNVMeRescuer:
 
         merged_ids = orig_ids + tuple(int(e) for e in extra_ids)
         mlp.mount_experts(merged_ids, new_projs, bits=self.bits, group_size=self.group_size)
+        if orig_scales is not None:
+            ext_scales = mx.concatenate([orig_scales, mx.ones((len(extra_ids),), dtype=orig_scales.dtype)], axis=0)
+            mlp._expert_scales = ext_scales
         if orig_base_lut is not None:
             mlp._base_global_to_local = orig_base_lut
         return orig_ids, (orig_projs, orig_scales, orig_base_lut)

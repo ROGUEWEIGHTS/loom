@@ -270,6 +270,8 @@ class RawSafetensorsExpertStore:
     ) -> dict[str, Any]:
         """Read exact sparse experts via `os.pread` and write a lossless BF16/U32 `experts.safetensors`."""
         data, stats = self.read_expert_map(expert_map, projs=projs, attrs=attrs)
+        if not data:
+            raise ValueError(f"No matching expert tensors found in {self.donor_dir} for expert_map")
         header: dict[str, Any] = {}
         blobs: list[bytes] = []
         cursor = 0

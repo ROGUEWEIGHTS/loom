@@ -212,6 +212,8 @@ def compress_cartridge_q4(
     raw = _load_cart_raw_arrays(src_cart_dir)
     out_tensors: dict[str, mx.array] = {}
     prefixes = sorted({k[: -len("_scales")] for k in raw if k.endswith("_scales")})
+    if not prefixes:
+        raise ValueError(f"No quantized *_scales tensors found in {src_cart_dir}; cannot re-quantize unquantized cartridge via compress_cartridge_q4")
     handled: set[str] = set()
     if gauge_balance:
         layer_tags = sorted({p[: -len("_up_proj")] for p in prefixes if p.endswith("_up_proj") and f"{p[: -len('_up_proj')]}_down_proj" in prefixes})

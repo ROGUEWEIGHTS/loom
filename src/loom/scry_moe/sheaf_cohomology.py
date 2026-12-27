@@ -139,7 +139,7 @@ def hodge_h1_hole_fill(
     scores_avail = np.where(pin, -1e30, scores)
     k_tot = min(int(budget_k), int(np.sum(~pin)))
     if k_tot <= 0:
-        return np.zeros(0, dtype=np.int64), {"before": {}, "after": {}}
+        return np.zeros(0, dtype=np.int64), {"greedy_baseline": {}, "hole_filled": {}, "chi_gain": 0.0}
 
     k_seed = max(1, min(k_tot, int(round(float(seed_frac) * k_tot))))
     order_seed = np.argsort(-scores_avail)

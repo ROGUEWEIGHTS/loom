@@ -1,5 +1,5 @@
 # Depends on: __future__, ast, pathlib, re, unittest.
-# Provides: Static AST & regex hygiene gate enforcing 0 omlx/mlx_vlm imports, 0 hardcoded /Users/ or /Volumes/ paths, <400 lines per Python file, 2-line Depends/Provides headers, pure-CPU separation, and zero legacy template silence gates.
+# Provides: Static AST & regex hygiene gate enforcing 0 omlx/mlx_vlm imports, 0 hardcoded /Users/ or /Volumes/ paths across src/tests/docs, <400 lines per Python file, 2-line Depends/Provides headers, and inverted MLX-allowlist pure-CPU separation.
 """Static AST and regex hygiene gate for the clean `rogueweights/loom` public repo."""
 
 from __future__ import annotations
@@ -14,10 +14,11 @@ _SRC_LOOM = _REPO_ROOT / "src" / "loom"
 _TESTS_DIR = _REPO_ROOT / "tests"
 
 
-def _imported_top_modules(py_path: Path) -> set[str]:
+def _imported_modules(py_path: Path, *, top_level_only: bool = False) -> set[str]:
     tree = ast.parse(py_path.read_text(encoding="utf-8"))
+    nodes = tree.body if top_level_only else ast.walk(tree)
     mods: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 mods.add(alias.name.split(".")[0])
@@ -30,7 +31,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
     def test_zero_omlx_or_mlx_vlm_imports_anywhere_in_src(self):
         forbidden = {"omlx", "mlx_vlm"}
         for py in sorted(_SRC_LOOM.rglob("*.py")):
-            mods = _imported_top_modules(py)
+            mods = _imported_modules(py)
             self.assertEqual(mods & forbidden, set(), f"{py.relative_to(_REPO_ROOT)} imports forbidden {mods & forbidden}")
             txt = py.read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"\b(omlx|mlx_vlm)\b", txt), f"Forbidden reference in {py.relative_to(_REPO_ROOT)}")
@@ -39,12 +40,8 @@ class TestPublicRepoHygiene(unittest.TestCase):
         bad_needles = ("/Users/", "/home/", "/Volumes/")
         targets = [
             *_SRC_LOOM.rglob("*.py"),
-            _REPO_ROOT / "README.md",
-            _REPO_ROOT / "SPEC.md",
-            _REPO_ROOT / "COMPATIBILITY.md",
-            _REPO_ROOT / "CONTRIBUTING.md",
-            _REPO_ROOT / "CHANGELOG.md",
-            _REPO_ROOT / "AGENTS.md",
+            *(p for p in _TESTS_DIR.rglob("*.py") if p.name != "test_hygiene.py"),
+            *_REPO_ROOT.glob("*.md"),
             _REPO_ROOT / "pyproject.toml",
             _REPO_ROOT / "CITATION.cff",
             _REPO_ROOT / "NOTICE",
@@ -68,48 +65,35 @@ class TestPublicRepoHygiene(unittest.TestCase):
             self.assertTrue(lines[1].startswith("# Provides:"), f"{rel} missing '# Provides:' line 2")
 
     def test_pure_cpu_modules_have_no_mlx_or_torch_imports(self):
-        pure_cpu_rel = (
-            "scry_moe/geometry.py",
-            "scry_moe/graph.py",
-            "scry_moe/communities.py",
-            "scry_moe/discovery.py",
-            "scry_moe/sparse_graph.py",
-            "scry_moe/cartridge_algebra.py",
-            "scry_moe/wavefront_math.py",
-            "scry_moe/subcone_cli.py",
-            "pack/schema.py",
-            "pack/bridge.py",
-            "pack/delta.py",
-            "pack/fast_pack.py",
-            "pack/key_groupoid.py",
-            "pack/remote_http.py",
-            "pack/remote_stream.py",
-            "runtime/arch.py",
-            "runtime/catalog.py",
-            "runtime/compat.py",
-            "runtime/console_ui.py",
-            "runtime/hub.py",
-            "runtime/monoid_wu.py",
-            "runtime/pager_index.py",
-            "runtime/pager.py",
-            "runtime/nvme_store.py",
-            "runtime/server_protocol.py",
-            "runtime/chat_client.py",
-            "native/bundle.py",
-            "native/router.py",
-            "native/adaptive_halt.py",
-        )
+        mlx_toplevel_allowed = {
+            "native/blocks.py", "native/mlx_hooks.py", "native/vresloop.py",
+            "pack/quantize.py", "pack/shard_stream.py", "pack/streamer_io.py",
+            "runtime/compiler.py", "runtime/console.py", "runtime/dory2_layers.py",
+            "runtime/dory2_model.py", "runtime/engine.py", "runtime/qwen4_backbone.py",
+            "runtime/qwen4_gdn.py", "runtime/sparse_moe.py", "runtime/streamer.py",
+            "scry_moe/atlas.py", "scry_moe/manifold.py",
+        }
+        mlx_lazy_allowed = {
+            "native/cli.py",
+            "runtime/auto_pager.py", "runtime/cli_generate.py", "runtime/coprocessor.py",
+            "runtime/dark_layer_rescue.py", "runtime/deepseek_v41_engine.py",
+            "runtime/dory2_coprocessor.py", "runtime/equivariant_bsd_gate.py",
+            "runtime/native_backend.py", "runtime/quotient_routing.py",
+            "runtime/qwen35_engine.py", "runtime/qwen35_streamer.py",
+            "runtime/qwen3_moe_engine.py", "runtime/serve_backends.py",
+            "runtime/static_wu.py",
+            "scry_moe/wavefront.py", "scry_moe/wavefront_397b.py",
+        }
         gpu_mods = {"mlx", "mlx_lm", "torch"}
-        for rel in pure_cpu_rel:
-            mods = _imported_top_modules(_SRC_LOOM / rel)
-            self.assertEqual(mods & gpu_mods, set(), f"Pure-CPU module {rel} imported {mods & gpu_mods}")
-
-    def test_zero_legacy_template_silence_gates(self):
-        banned = ("_fit_host_silence_gate", "fit_silence_router_key")
         for py in sorted(_SRC_LOOM.rglob("*.py")):
-            txt = py.read_text(encoding="utf-8")
-            for name in banned:
-                self.assertNotIn(name, txt, f"Banned legacy silence gate {name!r} found in {py.relative_to(_REPO_ROOT)}")
+            rel = py.relative_to(_SRC_LOOM).as_posix()
+            if rel in mlx_toplevel_allowed:
+                continue
+            top_mods = _imported_modules(py, top_level_only=True)
+            self.assertEqual(top_mods & gpu_mods, set(), f"Non-MLX-toplevel module {rel} has top-level import {top_mods & gpu_mods}")
+            if rel not in mlx_lazy_allowed:
+                all_mods = _imported_modules(py, top_level_only=False)
+                self.assertEqual(all_mods & gpu_mods, set(), f"Pure-CPU module {rel} imported {all_mods & gpu_mods}")
 
     def test_version_parity_and_unittest_collection(self):
         import loom

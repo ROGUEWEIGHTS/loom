@@ -51,12 +51,17 @@ class TestSelmerAndDarkLayers(unittest.TestCase):
         # Under Laplace kernel, row-stochastic mass shifts heavily from L7 decoy onto L1 local signal
         self.assertGreater(lap[0], flat[0])
 
-        sc = propagate_scry_circuit_scores(
+        sc_flat = propagate_scry_circuit_scores(
+            a_rw, a_rw, loc, loc, loc, top_edges=4, n_hops=2,
+            laplace_depth_kernel=False,
+        )
+        sc_lap = propagate_scry_circuit_scores(
             a_rw, a_rw, loc, loc, loc, top_edges=4, n_hops=2,
             laplace_depth_kernel=True, n_layers=n_l, n_experts=n_e,
         )
-        self.assertEqual(sc.shape, (n_tot,))
-        self.assertTrue(np.all(np.isfinite(sc)))
+        self.assertTrue(np.all(np.isfinite(sc_lap)))
+        self.assertGreater(sc_lap[0], sc_flat[0])
+        self.assertGreater(sc_lap[0], sc_lap[3 * n_e + 1])
 
     def test_dark_layer_defect_map_separates_transparent_and_dark_layers(self) -> None:
         rng = np.random.default_rng(7)

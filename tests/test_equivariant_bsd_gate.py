@@ -37,13 +37,18 @@ class TestEquivariantBsdGate(unittest.TestCase):
         self.assertTrue(np.all(iso[3, :18] == 0.0))
         self.assertTrue(np.all(iso >= 0.0))
 
-        # Swahili query fires shared slots slightly + swahili unique slots strongly
+        # Swahili query fires shared slots + small decoy noise on slots 18..19 + swahili unique slots
         m = np.zeros(20, dtype=np.float32)
         m[:10] = 0.08
         m[12:14] = 0.25
+        m[18:20] = 0.03
         scores = score_isotypical_router_mass(iso, m, num_layers=1)
         self.assertEqual(int(np.argmax(scores)), 1)
-        self.assertAlmostEqual(float(scores[3]), 0.0, places=6)
+        # L1 normalization prevents tiny 2-slot decoy from blowing up vs 12-slot Swahili
+        self.assertLess(float(scores[3]), float(scores[1]) * 0.25)
+        iso_self, _ = build_isotypical_router(s, gamma=0.05, power=0.5, strip_shared_modes=1, positive_cone=True, norm_mode="self")
+        scores_self = score_isotypical_router_mass(iso_self, m, num_layers=1)
+        self.assertGreater(float(scores_self[3]), float(scores[3]))
 
     def test_subspace_period_gain_detects_compressed_vs_stretched_subspace(self) -> None:
         # Key stretches dims 0..3 by 3.0 and compresses dims 4..7 by 0.25
@@ -78,15 +83,26 @@ class TestEquivariantBsdGate(unittest.TestCase):
 
         # Case 3: Off-manifold Chimera shock (host super confident on tok 0, cart contradicts host strongly on tok 9)
         lc_shock = np.full(v, -6.0); lc_shock[9] = 6.0
-        sha_shock = neural_sha_defect(lh, lc_shock, lc_shock)  # even if base agreed with cart, host strongly disagrees!
-        self.assertGreater(sha_shock["sha_score"], sha_neutral["sha_score"])
+        sha_shock = neural_sha_defect(lh, lc_shock, lb)
+        self.assertGreater(sha_shock["sha_score"], 0.55)
+        self.assertEqual(sha_shock["action"], "page_in_or_fallback")
 
+        # True multi-step PositiveLaplaceGate dynamics (burst -> neutral continuation decay WITHOUT reset)
         gate = PositiveLaplaceGate(alpha_max=0.70, kl_tau=0.80, kl_width=0.35)
-        _, info_n = gate.step_np(lh, lc, lb)
+        _, info_n0 = gate.step_np(lh, lc, lb)
+        self.assertLess(info_n0["alpha_eff"], 0.15)
         gate.reset()
-        _, info_h = gate.step_np(lh_unc, lc_hit, lb)
-        self.assertLess(info_n["alpha_eff"], 0.15)
-        self.assertGreater(info_h["alpha_eff"], 0.55)
+        _, info_h0 = gate.step_np(lh_unc, lc_hit, lb)
+        _, info_after1 = gate.step_np(lh, lc, lb)  # step 1: neutral after burst -> kl_laplace decays smoothly
+        _, info_after2 = gate.step_np(lh, lc, lb)  # step 2: decays further
+        self.assertGreater(info_h0["alpha_eff"], 0.55)
+        self.assertGreater(info_after1["kl_laplace"], info_after1["kl_now"])
+        self.assertLess(info_after2["kl_laplace"], info_after1["kl_laplace"])
+        # Chimera shock must trigger page_in_or_fallback and damp alpha_eff vs clean specialist hit
+        gate.reset()
+        _, info_sh = gate.step_np(lh, lc_shock, lb)
+        self.assertEqual(info_sh["sha_action"], "page_in_or_fallback")
+        self.assertLess(info_sh["alpha_eff"], info_h0["alpha_eff"] * 0.5)
 
 
 if __name__ == "__main__":

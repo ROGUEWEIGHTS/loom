@@ -82,7 +82,10 @@ def _batched_subspace_svd_mx(mat: mx.array, rank: int, *, oversample: int = 8, n
 
 def _merge_topk(cur_v: np.ndarray, cur_i: np.ndarray, blk: np.ndarray, v0: int, k: int) -> tuple[np.ndarray, np.ndarray]:
     n_e = cur_v.shape[0]
-    idx = np.argpartition(blk, -k, axis=1)[:, -k:]
+    k_blk = min(int(k), int(blk.shape[1]))
+    if k_blk <= 0:
+        return cur_v, cur_i
+    idx = np.argpartition(blk, -k_blk, axis=1)[:, -k_blk:] if k_blk < blk.shape[1] else np.broadcast_to(np.arange(k_blk), (n_e, k_blk))
     rows = np.arange(n_e)[:, None]
     cat_v = np.concatenate([cur_v, blk[rows, idx]], axis=1)
     cat_i = np.concatenate([cur_i, idx.astype(np.int32) + np.int32(v0)], axis=1)

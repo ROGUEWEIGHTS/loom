@@ -1,4 +1,4 @@
-# Depends on: __future__, loom.pack.{schema,bridge,delta,fast_pack,remote_http,remote_stream}.
+# Depends on: __future__, loom.pack.{schema,bridge,delta,isogeny_delta,fast_pack,key_groupoid,remote_http,remote_stream}.
 # Provides: Pure-CPU public API for Loom package schema validation, Plato's Key fitting & SVD compression, lossless delta packing, zero-shard-load `os.pread` packing, and HTTPS byte-range remote streaming.
 """Loom package schema, Plato's Key bridge fitting, delta packing, and shard-streaming I/O."""
 
@@ -89,7 +89,6 @@ __all__ = [
     "RemoteRangeClient",
     "RemoteShardStreamReader",
     "default_structural_keep_fn",
-    "pack_base_and_delta_cartridges",
     "pack_cartridge_pread",
     "project_plato_key_np",
     "resolve_delta_dependencies",
