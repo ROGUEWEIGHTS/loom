@@ -78,6 +78,13 @@ HOST_SPECS: dict[str, HostSpec] = {
         key_filename="smollm3_full_depth__to__qwen4__L04.loomkey",
         default_q4=True,
     ),
+    "qwen35_4b": HostSpec(
+        key="qwen35_4b",
+        display_name="Alibaba Qwen3.5-4B",
+        repo="Qwen/Qwen3.5-4B",
+        key_filename="qwen35_4b__to__qwen4__L04.loomkey",
+        default_q4=True,
+    ),
 }
 
 SLOT_SPECS: tuple[tuple[str, str, str, str], ...] = (

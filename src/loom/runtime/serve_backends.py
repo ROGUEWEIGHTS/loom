@@ -355,21 +355,11 @@ class LiveQwen35Backend(_BaseLiveBackend):
 
 
 def create_live_backend(
-    *,
-    models_dir: Path | None = None,
-    core_dir: Path | None = None,
-    host_key: str = "olmo2_1b",
-    key_dir: Path | None = None,
-    base_glue_dir: Path | None = None,
-    scry_graph: Path | None = None,
-    donor_dir: Path | None = None,
-    budget_k: int = 1024,
-    svd_rank: int | None = None,
-    max_active: int = 3,
-    page_every: int = 16,
-    bf16_host: bool = False,
-    verify_sha: bool = False,
-    native: bool = False,
+    *, models_dir: Path | None = None, core_dir: Path | None = None, host_key: str = "olmo2_1b",
+    key_dir: Path | None = None, base_glue_dir: Path | None = None, scry_graph: Path | None = None,
+    donor_dir: Path | None = None, budget_k: int = 1024, svd_rank: int | None = None,
+    max_active: int = 3, page_every: int = 16, bf16_host: bool = False,
+    verify_sha: bool = False, native: bool = False, coprocessor: bool = False,
 ) -> Any:
     """Auto-detect donor architecture from `core_dir/config.json` and instantiate the right backend."""
     assets = discover_loom_assets(models_dir, host_key=host_key, core_override=core_dir)
@@ -380,6 +370,13 @@ def create_live_backend(
     k_dir = Path(key_dir).expanduser() if key_dir else assets["key_dir"]
     cart_dirs = [Path(c["path"]) for c in assets["all_cartridges"] if (Path(c["path"]) / "experts.safetensors").is_file()]
     bg = Path(base_glue_dir).expanduser() if base_glue_dir else None
+
+    if coprocessor:
+        from loom.runtime.coprocessor import LiveCoProcessorBackend
+        return LiveCoProcessorBackend(
+            core_dir=c_dir, spec=spec, cart_dirs=cart_dirs, host_key=host_key, key_dir=k_dir,
+            base_glue_dir=bg, max_active=max_active, bf16_host=bf16_host, verify_sha=verify_sha,
+        )
 
     if spec.arch == "qwen35":
         k_397 = Path(key_dir).expanduser() if key_dir else None

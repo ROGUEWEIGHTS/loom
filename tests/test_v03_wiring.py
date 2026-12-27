@@ -137,6 +137,8 @@ class TestV03Wiring(unittest.TestCase):
         self.assertTrue(a2.fast_pread)
         a3 = ap.parse_args(["serve", "--donor-dir", "d", "--budget-k", "1024", "--svd-rank", "600", "--native"])
         self.assertEqual((a3.budget_k, a3.svd_rank, a3.native), (1024, 600, True))
+        a4 = ap.parse_args(["serve", "--host-model", "qwen35_4b", "--coprocessor"])
+        self.assertEqual((a4.host_model, a4.coprocessor), ("qwen35_4b", True))
 
 
 if __name__ == "__main__":

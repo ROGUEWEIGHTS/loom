@@ -188,6 +188,7 @@ def run_server_cli(args: argparse.Namespace) -> None:
         bf16_host=args.bf16_host,
         verify_sha=args.verify_sha,
         native=args.native,
+        coprocessor=args.coprocessor,
     )
     srv = create_server(backend, host=args.bind, port=args.port)
     print(f"[loom serve] Listening on http://{args.bind}:{args.port} (OpenAI API at /v1/chat/completions)", flush=True)
@@ -214,6 +215,7 @@ def add_serve_subcommands(sub: argparse._SubParsersAction) -> None:
     p_sv.add_argument("--budget-k", type=int, default=1024, help="Dynamic expert budget per prompt when --donor-dir is set")
     p_sv.add_argument("--svd-rank", type=int, default=None, help="Optional SVD low-rank compression for 397B Plato's Key (e.g. 600)")
     p_sv.add_argument("--native", action="store_true", help="Run standalone LoomCore natively without a 1B host")
+    p_sv.add_argument("--coprocessor", action="store_true", help="Round-Trip Co-Processor: intact Instruct host + auto-paged LoomCore specialist cartridges")
     p_sv.add_argument("--max-active", type=int, default=2)
     p_sv.add_argument("--page-every", type=int, default=16)
     p_sv.add_argument("--bf16-host", action="store_true")
