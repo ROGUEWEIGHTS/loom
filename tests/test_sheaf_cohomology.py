@@ -65,6 +65,14 @@ class TestSheafCohomology(unittest.TestCase):
         self.assertEqual(obs["betti0_components"], 1)
         self.assertGreater(obs["internal_flow"], 0.0)
 
+        # Edge case: k_fill <= 0 (budget_k=1 / seed_frac=1.0) must still return chi_gain=0.0
+        sel_one, info_one = hodge_h1_hole_fill(
+            seeds, fwd_idx, fwd_val, bwd_idx, bwd_val,
+            n_layers=n_l, n_experts=n_e, budget_k=1, seed_frac=1.0,
+        )
+        self.assertEqual(len(sel_one), 1)
+        self.assertEqual(info_one["chi_gain"], 0.0)
+
     def test_subspace_tamagawa_scale_distinguishes_aligned_vs_orthogonal_missing(self) -> None:
         # 2 active experts with equal router prob 0.5, only expert 0 kept.
         d, r = 16, 2

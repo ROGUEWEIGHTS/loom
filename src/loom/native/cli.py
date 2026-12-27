@@ -86,21 +86,27 @@ def generate_stream_native(
 def _cmd_native_inspect(args: argparse.Namespace) -> None:
     p = _resolve_model_arg(args.path, loom_dir=args.models_dir, auto_pull=args.pull)
     if (p / "manifest.json").is_file():
-        ignore = ("weights_fp32.safetensors",) if not (p / "weights_fp32.safetensors").is_file() else ()
+        has_fp32 = (p / "weights_fp32.safetensors").is_file()
+        has_geoq4 = (p / "weights_geoq4.safetensors").is_file()
+        if not has_fp32 and not has_geoq4:
+            raise FileNotFoundError(f"Native bundle {p} contains neither weights_fp32.safetensors nor weights_geoq4.safetensors")
+        ignore = ("weights_fp32.safetensors",) if (not has_fp32 and has_geoq4) else ()
         m = validate_native_bundle(p, verify_sha=args.verify, ignore_missing=ignore)
-        total_mb = round(sum(int(v["bytes"]) for v in m["files"].values()) / 1e6, 2)
+        total_mb = round(sum(int(v["bytes"]) for k, v in m["files"].items() if k not in ignore) / 1e6, 2)
         out = {
             "model_id": m.get("model_id"),
             "architecture": m.get("architecture"),
             "schema_version": m.get("schema_version"),
             "cartridges": m.get("cartridges", []),
             "total_mb": total_mb,
-            "n_files": len(m["files"]),
+            "n_files": len(m["files"]) - len(ignore),
             "sha256_verified": bool(args.verify),
             "metrics": m.get("metrics", {}),
         }
         print(json.dumps(out, indent=2))
         return
+    if args.verify:
+        raise FileNotFoundError(f"Cannot verify native bundle {p}: missing manifest.json")
     info = resolve_native_bundle(p)
     print(json.dumps({
         "weights_path": str(info["weights_path"]),

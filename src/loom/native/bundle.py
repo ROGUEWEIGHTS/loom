@@ -59,7 +59,11 @@ def pull_native_model(
     dst.mkdir(parents=True, exist_ok=True)
     ignore = ["weights_fp32.safetensors"] if geoq4_only else None
     snapshot_download(repo_id=repo_id, local_dir=str(dst), ignore_patterns=ignore)
-    if verify_sha and (dst / "manifest.json").is_file():
+    if verify_sha:
+        if not (dst / "manifest.json").is_file():
+            raise FileNotFoundError(
+                f"Downloaded native bundle {dst} is missing manifest.json; cannot verify SHA-256"
+            )
         validate_native_bundle(dst, verify_sha=True, ignore_missing=tuple(ignore or ()))
     return dst
 

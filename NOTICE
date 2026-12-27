@@ -32,5 +32,9 @@ Users must comply with each upstream model's license:
 3. Inference & Geometry Stack
    - Apple MLX and mlx-lm (Apple Inc. & contributors, MIT)
    - Dory 2.0 MLX layer blocks adapted from NetProjects MIT implementation (Copyright (c) 2026 NetProjects, MIT)
+     Permission is hereby granted, free of charge, to any person obtaining a copy of the adapted
+     Dory 2.0 layer software, to deal in it without restriction (including use, copy, modify,
+     merge, publish, distribute, sublicense, and/or sell copies) subject to retaining the
+     above copyright notice and this permission notice, provided "AS IS" without warranty.
    - Self-contained pure-MLX Qwen4 4-Bus LoomCore backbone (zero oMLX / mlx-vlm runtime dependency)
    - RogueWeights scry (https://github.com/rogueweights/scry, MIT)

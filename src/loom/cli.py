@@ -95,6 +95,8 @@ def _cmd_discover_base_glue(args: argparse.Namespace) -> None:
     from loom.scry_moe.discovery import make_layer_matched_random_control, select_budgeted_experts
     from loom.scry_moe.graph import build_dc_cleaned_circuit_graph, predict_static_base_glue
 
+    if int(args.k_total) <= 0:
+        raise ValueError(f"--k-total must be positive, got {args.k_total}")
     if args.sparse_graph is not None:
         from loom.scry_moe.sheaf_cohomology import hodge_h1_hole_fill
         from loom.scry_moe.sparse_graph import score_dc_static_glue
@@ -117,6 +119,8 @@ def _cmd_discover_base_glue(args: argparse.Namespace) -> None:
             emap = select_budgeted_experts(scores, layer_offset=l0, n_layers=n_l, n_experts=n_e, k_total=args.k_total, min_per_layer=args.min_per_layer)
             pruning_extra = {"hodge_hole_fill": False}
     else:
+        if args.hodge_hole_fill:
+            raise ValueError("--hodge-hole-fill requires --sparse-graph")
         if args.atlas is None:
             raise ValueError("discover base-glue requires either --atlas or --sparse-graph")
         atlas = np.load(args.atlas)

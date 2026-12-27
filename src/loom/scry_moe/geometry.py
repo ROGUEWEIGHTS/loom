@@ -204,3 +204,17 @@ def orthogonal_peel_layer(
         "s_orth": s_orth,
         "base_mask": base_mask,
     }
+
+
+def _merge_topk(cur_v: np.ndarray, cur_i: np.ndarray, blk: np.ndarray, v0: int, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """Pure-CPU top-k row merge across vocab blocks, handling tail chunks smaller than `k`."""
+    n_e = cur_v.shape[0]
+    k_blk = min(int(k), int(blk.shape[1]))
+    if k_blk <= 0:
+        return cur_v, cur_i
+    idx = np.argpartition(blk, -k_blk, axis=1)[:, -k_blk:] if k_blk < blk.shape[1] else np.broadcast_to(np.arange(k_blk), (n_e, k_blk))
+    rows = np.arange(n_e)[:, None]
+    cat_v = np.concatenate([cur_v, blk[rows, idx]], axis=1)
+    cat_i = np.concatenate([cur_i, idx.astype(np.int32) + np.int32(v0)], axis=1)
+    keep = np.argpartition(cat_v, -k, axis=1)[:, -k:]
+    return cat_v[rows, keep], cat_i[rows, keep]

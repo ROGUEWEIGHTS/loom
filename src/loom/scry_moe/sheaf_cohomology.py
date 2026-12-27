@@ -154,7 +154,7 @@ def hodge_h1_hole_fill(
 
     k_fill = k_tot - k_seed
     if k_fill <= 0:
-        return seed_slots, {"greedy_baseline": before_stats, "hole_filled": before_stats, "n_seed": k_seed, "n_filled": 0}
+        return seed_slots, {"greedy_baseline": before_stats, "hole_filled": before_stats, "chi_gain": 0.0, "n_seed": k_seed, "n_filled": 0}
 
     in_seed = np.zeros(n_tot, dtype=bool)
     in_seed[seed_slots] = True

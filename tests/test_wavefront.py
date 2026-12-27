@@ -12,7 +12,7 @@ import unittest
 import numpy as np
 
 from loom.cli import build_parser
-from loom.scry_moe.atlas import _merge_topk
+from loom.scry_moe.geometry import _merge_topk
 from loom.scry_moe.subcone_cli import shard_manifests_by_subcones
 from loom.scry_moe.wavefront_math import (
     quiver_conduit_bonus,

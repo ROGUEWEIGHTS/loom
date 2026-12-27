@@ -16,19 +16,40 @@ import numpy as np
 _DROP_PREFIXES = ("vision.", "aligner.", "image_", "mtp.")
 
 
+def _rename_deepseek_key(key: str) -> str:
+    """Pure-CPU DeepSeek-V4.1 checkpoint key mapping matching mlx_lm deepseek_v41 layout."""
+    if key == "head.weight":
+        return "lm_head.weight"
+    if key == "embed.weight":
+        return "model.embed_tokens.weight"
+    k = f"model.{key}"
+    for old, new in (
+        (".attn.", ".self_attn."), (".ffn.", ".mlp."),
+        (".attn_norm.", ".input_layernorm."), (".ffn_norm.", ".post_attention_layernorm."),
+        (".hc_attn_", ".attn_hc."), (".hc_ffn_", ".ffn_hc."), (".attn_sink", ".sinks"),
+        (".wq_a.", ".q_a_proj."), (".wq_b.", ".q_b_proj."), (".wkv.", ".kv_proj."),
+        (".wgate.", ".gate_proj."), (".wo_a.", ".o_a_proj."), (".wo_b.", ".o_b_proj."),
+        (".q_norm.", ".q_a_norm."), (".compressor.norm.", ".compressor.kv_norm."),
+        (".indexer.wk.", ".indexer.k_proj."), (".gate.bias", ".gate.e_score_correction_bias"),
+        (".shared_experts.w1.", ".shared_experts.gate_proj."),
+        (".shared_experts.w2.", ".shared_experts.down_proj."),
+        (".shared_experts.w3.", ".shared_experts.up_proj."),
+    ):
+        k = k.replace(old, new)
+    return k
+
+
 def _sanitize_deepseek_loomcore_weights(
     raw: Mapping[str, Any], *, o_groups: int,
 ) -> tuple[dict[str, Any], set[str]]:
     """Strip `language_model.` prefix, drop vision/engram/bias_vl, map keys to mlx_lm deepseek_v41."""
-    from mlx_lm.models.deepseek_v41.checkpoint import _rename
-
     clean: dict[str, Any] = {}
     quant_prefixes: set[str] = set()
     for raw_k, val in raw.items():
         k = raw_k[len("language_model."):] if raw_k.startswith("language_model.") else raw_k
         if k.startswith(_DROP_PREFIXES) or ".engram." in k or k.endswith(".gate.bias_vl"):
             continue
-        name = _rename(k)
+        name = _rename_deepseek_key(k)
         # Checkpoint uses .indexer.wq_b.* -> mlx_lm Indexer uses .indexer.q_b_proj.*
         name = name.replace(".indexer.wq_b.", ".indexer.q_b_proj.")
         if name.endswith(".o_a_proj.weight") and val.ndim == 2:

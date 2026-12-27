@@ -40,6 +40,7 @@ class _TiktokenCoreTokenizer:
         ranks = load_tiktoken_bpe(str(core_dir / "tiktoken.model"))
         special = {v["content"]: int(k) for k, v in cfg.get("added_tokens_decoder", {}).items()}
         self._enc = tiktoken.Encoding(name="qwen4", pat_str=_QWEN4_PAT_STR, mergeable_ranks=ranks, special_tokens=special)
+        self._special_ids: frozenset[int] = frozenset(special.values())
         eos_tok = cfg.get("eos_token", "<|im_end|>")
         if isinstance(eos_tok, dict):
             eos_tok = eos_tok.get("content", "<|im_end|>")
@@ -53,7 +54,7 @@ class _TiktokenCoreTokenizer:
     def decode(self, token_ids: Sequence[int], skip_special_tokens: bool = False) -> str:
         ids = [int(t) for t in token_ids]
         if skip_special_tokens:
-            ids = [t for t in ids if t not in self._enc.special_tokens_set]
+            ids = [t for t in ids if t not in self._special_ids]
         return self._enc.decode(ids, errors="replace")
 
 

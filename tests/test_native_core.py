@@ -74,6 +74,12 @@ class TestNativeCorePureCPU(unittest.TestCase):
         sh_arr, _, _ = vectorized_halt_step(np.stack([traj, div], axis=1), cfg)
         self.assertEqual(list(sh_arr), [True, False])
 
+        # Slow near-unit contraction (g_est >= 0.98) suppresses extrapolation and must NOT false-halt
+        cfg_slow = AdaptiveHaltConfig(k_min=2, k_max=8, halt_rel_tol=0.06, max_gamma=0.995)
+        slow = np.array([[0.0], [1.0], [1.99]], dtype=np.float64)
+        sh_slow, _, _ = check_single_token_halt(slow, cfg_slow)
+        self.assertFalse(sh_slow)
+
     def test_native_bundle_manifest_roundtrip_and_cli_wiring(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "Loom-Core-150M-v1"
@@ -99,6 +105,13 @@ class TestNativeCorePureCPU(unittest.TestCase):
             (root / "tokenizer.json").write_text('{"tampered": true}', encoding="utf-8")
             with self.assertRaises(ValueError):
                 validate_native_bundle(root, verify_sha=True)
+
+            # `loom native inspect --verify` must fail closed if manifest.json is missing
+            (root / "manifest.json").unlink()
+            from loom.native.cli import _cmd_native_inspect
+            ns_insp = build_parser().parse_args(["native", "inspect", "--model", str(root), "--verify"])
+            with self.assertRaises(FileNotFoundError):
+                _cmd_native_inspect(ns_insp)
 
         ap = build_parser()
         ns = ap.parse_args(["native", "generate", "--pull", "--json", "--prompt", "Hello", "--adaptive-halt", "--mount-all"])

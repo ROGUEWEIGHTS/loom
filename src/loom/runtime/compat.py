@@ -188,8 +188,11 @@ def _load_expert_map(cart_path: Path) -> tuple[str, dict[int, list[int]]]:
     mp = (p / "manifest.json") if p.is_dir() else p
     man = json.loads(mp.read_text(encoding="utf-8"))
     dom = str(man.get("domain_id") or p.name)
-    emap = {int(k): [int(e) for e in v] for k, v in (man.get("expert_map") or {}).items()}
-    return dom, emap
+    merged: dict[int, set[int]] = {}
+    for src_k in ("expert_map", "base_expert_map"):
+        for k, v in (man.get(src_k) or {}).items():
+            merged.setdefault(int(k), set()).update(int(e) for e in v)
+    return dom, {k: sorted(v) for k, v in sorted(merged.items())}
 
 
 def stackability_report_for_domains(
@@ -220,10 +223,12 @@ def stackability_report_for_domains(
     if atlas_path is not None:
         from loom.scry_moe.regulator import cartridge_regulator_matrix, detect_isogeny_bridges
 
-        at = np.load(Path(atlas_path).expanduser())
-        l0 = int(at["layer_indices"][0])
-        u_map = {l0 + i: at["u_out"][i] for i in range(int(at["u_out"].shape[0]))}
-        s_map = {l0 + i: at["s_out"][i] for i in range(int(at["s_out"].shape[0]))}
+        with np.load(Path(atlas_path).expanduser()) as at:
+            l_idx = [int(x) for x in at["layer_indices"]]
+            u_all = np.array(at["u_out"])
+            s_all = np.array(at["s_out"])
+        u_map = {l_idx[i]: u_all[i] for i in range(len(l_idx))}
+        s_map = {l_idx[i]: s_all[i] for i in range(len(l_idx))}
         reg = cartridge_regulator_matrix(maps, u_map, s_map, base_expert_map=base_map, ridge=ridge)
         gram = np.asarray(reg["gram_matrix"], dtype=np.float64)
         bridges = detect_isogeny_bridges(reg, maps, base_expert_map=base_map)

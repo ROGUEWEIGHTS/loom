@@ -124,6 +124,34 @@ class TestPackSchemaBridgeDelta(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_package(cdir)
 
+    def test_validate_fail_closed_empty_files_and_path_traversal(self):
+        from loom.pack.schema import validate_loomcore
+
+        with tempfile.TemporaryDirectory() as td:
+            cdir = _mk_synthetic_cart(Path(td), "ok.loomcart", "swahili", {4: [1]}, mechanism="static_scry_3d_dc")
+            m = json.loads((cdir / "manifest.json").read_text())
+
+            # weights_included=True with empty files dict must fail closed
+            m_empty = dict(m, files={})
+            (cdir / "manifest.json").write_text(json.dumps(m_empty) + "\n")
+            with self.assertRaises(ValueError):
+                validate_package(cdir)
+
+            # Path traversal in files map must be rejected
+            outside = Path(td) / "outside.safetensors"
+            outside.write_bytes(b"outside")
+            m_trav = dict(m, files={"../outside.safetensors": {"sha256": sha256_file(outside), "bytes": 7}})
+            (cdir / "manifest.json").write_text(json.dumps(m_trav) + "\n")
+            with self.assertRaises(ValueError):
+                validate_package(cdir)
+
+            # validate_loomcore must reject empty files dict (no weights listed)
+            core_dir = Path(td) / "bad_core"
+            core_dir.mkdir()
+            (core_dir / "manifest.json").write_text(json.dumps({"kind": "loomcore", "schema_version": "1.0", "files": {}}))
+            with self.assertRaises(ValueError):
+                validate_loomcore(core_dir)
+
     def test_union_merge_and_lossless_delta_roundtrip(self):
         merged = merge_expert_maps([{"4": [1, 3]}, {"4": [2, 3], "8": [5]}])
         self.assertEqual(merged, {"4": [1, 2, 3], "8": [5]})

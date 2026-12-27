@@ -1,10 +1,11 @@
-# Depends on: __future__, concurrent.futures, http.client, json, os, pathlib, ssl, struct, threading, time, typing, urllib.{error,parse}.
+# Depends on: __future__, concurrent.futures, hashlib, http.client, json, os, pathlib, ssl, struct, threading, time, typing, urllib.{error,parse}.
 # Provides: Pure-CPU stdlib `RemoteRangeClient` for Hugging Face & generic HTTP(S) byte-range safetensors streaming with persistent TLS keep-alive pooling, cached CDN redirect resolution, header caching, retries, and parallel range fetches.
 """Pure-CPU HTTP(S) byte-range client with keep-alive pooling & CDN redirect caching."""
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import http.client
 import json
 import os
@@ -125,21 +126,28 @@ class RemoteRangeClient:
             except Exception:
                 pass
 
-    def _http_once(self, url: str, *, method: str = "GET", headers: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
+    def _http_once(
+        self, url: str, *, method: str = "GET", headers: dict[str, str], max_200_bytes: int | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
         p = urllib.parse.urlparse(url)
         scheme, host, port = p.scheme.lower(), p.hostname or "", p.port
         path = p.path + (f"?{p.query}" if p.query else "")
         req_hdrs = {"User-Agent": "rogueweights-loom-remote-stream/1.1", "Connection": "keep-alive", **headers}
         host_l = host.lower()
-        if self.token and (host_l == "huggingface.co" or host_l.endswith(".huggingface.co")) and "Authorization" not in req_hdrs:
+        if self.token and scheme == "https" and (host_l == "huggingface.co" or host_l.endswith(".huggingface.co")) and "Authorization" not in req_hdrs:
             req_hdrs["Authorization"] = f"Bearer {self.token}"
         for tried_fresh in (False, True):
             conn = self._get_conn(scheme, host, port)
             try:
                 conn.request(method, path, headers=req_hdrs)
                 resp = conn.getresponse()
-                body = resp.read()
                 resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                if int(resp.status) == 200 and max_200_bytes is not None:
+                    cl = resp_hdrs.get("content-length")
+                    if cl is not None and cl.isdigit() and int(cl) > max_200_bytes:
+                        self._drop_conn(scheme, host, port)
+                        raise RuntimeError(f"Server ignored Range header (HTTP 200, Content-Length={cl} > {max_200_bytes})")
+                body = resp.read()
                 if resp_hdrs.get("connection", "").lower() == "close":
                     self._drop_conn(scheme, host, port)
                 return int(resp.status), resp_hdrs, body
@@ -190,7 +198,10 @@ class RemoteRangeClient:
             try:
                 cur = self._resolve_url(rel_path, force_refresh=(attempt > 0)) if start is not None else self.file_url(rel_path)
                 for _ in range(6):
-                    status, rh, raw = self._http_once(cur, method="GET", headers=hdrs)
+                    status, rh, raw = self._http_once(
+                        cur, method="GET", headers=hdrs,
+                        max_200_bytes=(64 * 1024 * 1024 if start is not None else None),
+                    )
                     if status in (301, 302, 303, 307, 308) and "location" in rh:
                         cur = urllib.parse.urljoin(cur, rh["location"])
                         continue
@@ -203,6 +214,12 @@ class RemoteRangeClient:
                     raise urllib.error.HTTPError(cur, status, f"HTTP {status}", rh, None)  # type: ignore[arg-type]
                 if status not in (200, 206):
                     raise IOError(f"HTTP {status} for {rel_path}")
+                if start is not None and status == 206 and "content-range" in rh:
+                    cr = rh["content-range"].strip()
+                    if cr.startswith("bytes ") and "-" in cr:
+                        cr_start = int(cr.split()[1].split("-")[0])
+                        if cr_start != int(start):
+                            raise IOError(f"Mismatched Content-Range start {cr_start} != {start} for {rel_path}")
                 if start is not None and status == 200:
                     if end_inclusive is not None:
                         if len(raw) > expected:
@@ -245,7 +262,8 @@ class RemoteRangeClient:
 
         cache_fp: Path | None = None
         if self.cache_dir is not None:
-            cache_fp = self.cache_dir / (shard_name.replace("/", "__") + ".hdr.json")
+            ns = hashlib.sha256(f"{self.base_url}|{shard_name}".encode("utf-8")).hexdigest()[:16]
+            cache_fp = self.cache_dir / f"{ns}__{shard_name.replace('/', '__')}.hdr.json"
             if cache_fp.is_file():
                 obj = json.loads(cache_fp.read_text(encoding="utf-8"))
                 res = (int(obj["data_base"]), obj["header"])

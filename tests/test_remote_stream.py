@@ -276,6 +276,70 @@ class TestRemoteStream(unittest.TestCase):
         self.assertEqual(raw, b"456789")
         self.assertTrue(all("Authorization" not in h for h in seen_hdrs))
 
+        # Must NOT send HF Bearer token over plain http:// even on huggingface.co
+        seen_hdrs.clear()
+        client_http = RemoteRangeClient("http://huggingface.co/org/repo", token="secret-tok")
+        with patch.object(client_http, "_get_conn", return_value=_FakeConn()):
+            client_http.fetch_bytes("f.bin", start=0, end_inclusive=3)
+        self.assertTrue(all("Authorization" not in h for h in seen_hdrs))
+
+        # Must reject mismatched Content-Range start offset on 206 Partial Content
+        client_fast = RemoteRangeClient("https://evil-huggingface.co/org/repo", token="secret-tok", max_retries=1)
+        class _Bad206Resp:
+            status = 206
+            def read(self): return b"0123"
+            def getheaders(self): return [("Content-Range", "bytes 0-3/10"), ("Content-Length", "4")]
+        class _Bad206Conn:
+            def request(self, method, path, headers): pass
+            def getresponse(self): return _Bad206Resp()
+            def close(self): pass
+        with patch.object(client_fast, "_get_conn", return_value=_Bad206Conn()):
+            with self.assertRaises(RuntimeError):
+                client_fast.fetch_bytes("f.bin", start=4, end_inclusive=7)
+
+        # Must reject oversized 200 OK Content-Length before reading GET body on range request
+        get_read_called = False
+        last_method = ""
+        class _Huge200Resp:
+            status = 200
+            def read(self):
+                nonlocal get_read_called
+                if last_method == "GET":
+                    get_read_called = True
+                return b""
+            def getheaders(self): return [("Content-Length", str(200 * 1024 * 1024))]
+        class _Huge200Conn:
+            def request(self, method, path, headers):
+                nonlocal last_method
+                last_method = method
+            def getresponse(self): return _Huge200Resp()
+            def close(self): pass
+        with patch.object(client_fast, "_get_conn", return_value=_Huge200Conn()):
+            with self.assertRaises(RuntimeError):
+                client_fast.fetch_bytes("f.bin", start=0, end_inclusive=7)
+        self.assertFalse(get_read_called)
+
+    def test_remote_header_cache_is_repo_namespaced(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            r1, r2 = Path(td) / "repo1", Path(td) / "repo2"
+            r1.mkdir(); r2.mkdir()
+            (r1 / "config.json").write_text("{}")
+            (r2 / "config.json").write_text("{}")
+            _write_safetensors(r1 / "model.safetensors", {"a": (np.zeros((2, 2), dtype=np.float32), "F32")})
+            _write_safetensors(r2 / "model.safetensors", {"b": (np.ones((2, 2), dtype=np.float32), "F32")})
+            s1, s2 = _RangeFixtureServer(r1), _RangeFixtureServer(r2)
+            try:
+                cache = Path(td) / "shared_cache"
+                rd1 = RemoteShardStreamReader(s1.url, cache_dir=cache)
+                rd2 = RemoteShardStreamReader(s2.url, cache_dir=cache)
+                try:
+                    self.assertIn("a", rd1.client.fetch_safetensors_header("model.safetensors")[1])
+                    self.assertIn("b", rd2.client.fetch_safetensors_header("model.safetensors")[1])
+                finally:
+                    rd1.client.close(); rd2.client.close()
+            finally:
+                s1.close(); s2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

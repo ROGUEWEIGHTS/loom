@@ -1,5 +1,5 @@
-# Depends on: __future__, dataclasses, json, os, pathlib, struct, time, typing, numpy, loom.runtime.pager_index.
-# Provides: Zero-shard-load `RawSafetensorsExpertStore` (`os.pread` byte-range expert slicer supporting BF16/U32/F16/F32 with 1,000x less disk I/O than full-shard loads) and `PromptCompiledExpertPager` for dynamic prompt-compiled NVMe expert paging.
+# Depends on: __future__, dataclasses, json, os, pathlib, struct, threading, time, typing, numpy, loom.runtime.pager_index.
+# Provides: Zero-shard-load `RawSafetensorsExpertStore` (`os.pread` byte-range expert slicer with cross-platform Windows fallback supporting BF16/U32/F16/F32 with 1,000x less disk I/O than full-shard loads) and `PromptCompiledExpertPager` for dynamic prompt-compiled NVMe expert paging.
 """Zero-shard-load `os.pread` byte-range safetensors expert store & prompt-compiled dynamic pager."""
 
 from __future__ import annotations
@@ -9,12 +9,43 @@ import json
 import os
 from pathlib import Path
 import struct
+import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
 from loom.runtime.pager_index import apply_scry_lookahead, select_prompt_compiled_experts
+
+_FD_LOCK = threading.Lock()
+
+
+def _pread_exact(fd: int, nbytes: int, offset: int) -> bytes:
+    """Read exact `nbytes` at `offset` using `os.pread` on Unix or locked seek/read on Windows."""
+    if nbytes <= 0:
+        return b""
+    chunks: list[bytes] = []
+    rem = int(nbytes)
+    pos = int(offset)
+    if hasattr(os, "pread"):
+        while rem > 0:
+            chunk = os.pread(fd, rem, pos)
+            if not chunk:
+                raise IOError(f"Unexpected EOF during pread at offset {pos} ({rem} bytes left)")
+            chunks.append(chunk)
+            pos += len(chunk)
+            rem -= len(chunk)
+    else:
+        with _FD_LOCK:
+            os.lseek(fd, pos, os.SEEK_SET)
+            while rem > 0:
+                chunk = os.read(fd, rem)
+                if not chunk:
+                    raise IOError(f"Unexpected EOF during seek/read at offset {pos} ({rem} bytes left)")
+                chunks.append(chunk)
+                pos += len(chunk)
+                rem -= len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 _DTYPE_BYTES: dict[str, int] = {
     "BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1,
@@ -167,9 +198,12 @@ class RawSafetensorsExpertStore:
             pass
 
     def read_tensor_rows(self, key: str, expert_ids: Sequence[int]) -> tuple[np.ndarray, str]:
-        """Read exact expert rows `[e0, e1, ...]` via `os.pread`, coalescing contiguous runs."""
+        """Read exact expert rows `[e0, e1, ...]` via positional pread, coalescing contiguous runs."""
         spec = self._specs[key]
         eids = [int(e) for e in expert_ids]
+        for e in eids:
+            if e < 0 or e >= spec.n_experts:
+                raise IndexError(f"Expert index {e} out of bounds [0, {spec.n_experts}) for {key}")
         np_dt = _DTYPE_NP[spec.dtype_str]
         out = np.empty((len(eids), *spec.row_shape), dtype=np_dt)
         fd = self._get_fd(spec.shard_path)
@@ -180,7 +214,7 @@ class RawSafetensorsExpertStore:
             while j < n and eids[j] == eids[j - 1] + 1:
                 j += 1
             run = j - i
-            raw = os.pread(fd, run * spec.row_nbytes, spec.data_start + e0 * spec.row_nbytes)
+            raw = _pread_exact(fd, run * spec.row_nbytes, spec.data_start + e0 * spec.row_nbytes)
             out[i:j] = np.frombuffer(raw, dtype=np_dt).reshape((run, *spec.row_shape))
             i = j
         return out, spec.dtype_str
@@ -271,7 +305,7 @@ class RawSafetensorsExpertStore:
         """Read exact sparse experts via `os.pread` and write a lossless BF16/U32 `experts.safetensors`."""
         data, stats = self.read_expert_map(expert_map, projs=projs, attrs=attrs)
         if not data:
-            raise ValueError(f"No matching expert tensors found in {self.donor_dir} for expert_map")
+            raise ValueError(f"No matching expert tensors found in {self.model_dir} for expert_map")
         header: dict[str, Any] = {}
         blobs: list[bytes] = []
         cursor = 0

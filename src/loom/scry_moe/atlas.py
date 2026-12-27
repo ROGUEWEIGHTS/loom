@@ -1,4 +1,4 @@
-# Depends on: __future__, gc, json, math, time, pathlib, typing, mlx.core, numpy.
+# Depends on: __future__, gc, json, math, time, pathlib, typing, mlx.core, numpy, loom.scry_moe.geometry.
 # Provides: MLX 1-layer shard-streaming zero-prompt Static scry 3D MoE Atlas extractor (supporting Qwen4 SwiGLU + 4-HC bus profiles and Google Gemma-4 GeGLU) plus chunked full-vocab W_U/W_E/L00 lenses.
 """Shard-streaming MLX extractor for zero-prompt Static scry 3D MoE Atlases (Qwen4 & Gemma-4)."""
 
@@ -13,6 +13,8 @@ from typing import Any
 
 import mlx.core as mx
 import numpy as np
+
+from loom.scry_moe.geometry import _merge_topk, top_svd_via_small_gram
 
 
 def _load_key(key: str, wmap: dict[str, str], src_dir: Path, cache: dict[str, dict[str, mx.array]]) -> mx.array:
@@ -78,19 +80,6 @@ def _batched_subspace_svd_mx(mat: mx.array, rank: int, *, oversample: int = 8, n
     u_top = mx.matmul(q, vec_b[:, :, -rank:][:, :, ::-1])
     u_top = u_top / mx.maximum(mx.sqrt(mx.sum(u_top * u_top, axis=1, keepdims=True)), 1e-12)
     return u_top, s_top, ev_b
-
-
-def _merge_topk(cur_v: np.ndarray, cur_i: np.ndarray, blk: np.ndarray, v0: int, k: int) -> tuple[np.ndarray, np.ndarray]:
-    n_e = cur_v.shape[0]
-    k_blk = min(int(k), int(blk.shape[1]))
-    if k_blk <= 0:
-        return cur_v, cur_i
-    idx = np.argpartition(blk, -k_blk, axis=1)[:, -k_blk:] if k_blk < blk.shape[1] else np.broadcast_to(np.arange(k_blk), (n_e, k_blk))
-    rows = np.arange(n_e)[:, None]
-    cat_v = np.concatenate([cur_v, blk[rows, idx]], axis=1)
-    cat_i = np.concatenate([cur_i, idx.astype(np.int32) + np.int32(v0)], axis=1)
-    keep = np.argpartition(cat_v, -k, axis=1)[:, -k:]
-    return cat_v[rows, keep], cat_i[rows, keep]
 
 
 def _sort_rows(v: np.ndarray, i: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

@@ -81,7 +81,7 @@ def vectorized_halt_step(
     d0 = np.sqrt(np.maximum(d0_sq, 1e-30))
     rel_now = np.sqrt(np.maximum(dk_sq, 0.0)) / d0
 
-    should_halt = contractive & (g_est < cfg.max_gamma) & (rel_now <= cfg.halt_rel_tol)
+    should_halt = contractive & extrap_mask & (g_est < cfg.max_gamma) & (rel_now <= cfg.halt_rel_tol)
     return should_halt, rel_now, g_est
 
 

@@ -97,8 +97,13 @@ def validate_discovery_mechanism(manifest: Mapping[str, Any]) -> str:
 
 
 def _verify_files(pkg_dir: Path, files_meta: Mapping[str, Mapping[str, Any]]) -> None:
+    root_res = pkg_dir.resolve()
     for fn, meta in files_meta.items():
-        fp = pkg_dir / fn
+        if Path(fn).is_absolute():
+            raise ValueError(f"Manifest file path must be relative, got {fn!r}")
+        fp = (pkg_dir / fn).resolve()
+        if root_res not in fp.parents and fp != root_res:
+            raise ValueError(f"Manifest file path escapes package directory: {fn!r}")
         if not fp.is_file():
             raise FileNotFoundError(f"Manifest references missing file {fp}")
         if int(fp.stat().st_size) != int(meta["bytes"]):
@@ -117,7 +122,12 @@ def validate_loomcore(core_dir: Path) -> dict[str, Any]:
     m = json.loads(mpath.read_text())
     if m.get("kind") != "loomcore":
         raise ValueError(f"Expected kind='loomcore', got {m.get('kind')!r}")
-    _verify_files(core_dir, m.get("files", {}))
+    if "schema_version" in m and m.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS:
+        raise ValueError(f"Unsupported schema_version={m.get('schema_version')!r}")
+    files = m.get("files")
+    if not isinstance(files, Mapping) or not any(fn.endswith((".safetensors", ".npz")) for fn in files):
+        raise ValueError("LoomCore manifest must declare at least one verified weight file (.safetensors or .npz)")
+    _verify_files(core_dir, files)
     return m
 
 
@@ -150,6 +160,10 @@ def validate_package(pkg_dir: Path, *, strict_mechanism: bool = True) -> dict[st
         for req in ("domain_id", "donor", "pruning", "expert_map", "files"):
             if req not in m:
                 raise ValueError(f"Missing required .loomcart field {req!r}")
+        if m.get("weights_included", True):
+            files_m = m.get("files")
+            if not isinstance(files_m, Mapping) or not any(fn.endswith((".safetensors", ".npz")) for fn in files_m):
+                raise ValueError(".loomcart with weights_included=True must declare a verified weight file in files")
         if strict_mechanism:
             validate_discovery_mechanism(m)
         leak = m.get("leakage_audit")
