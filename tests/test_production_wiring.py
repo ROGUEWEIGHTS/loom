@@ -1,4 +1,4 @@
-# Depends on: json, pathlib, tempfile, unittest, numpy, safetensors.numpy, loom.{cli,pack,runtime}.
+# Depends on: json, pathlib, struct, tempfile, unittest, numpy, safetensors.numpy, loom.{cli,pack,runtime}.
 # Provides: Production wiring unit tests for CartridgePager isotypical_beta routing, lossless Isogeny Bridge delta packing & dependency round-trip, and `loom discover base-glue --hodge-hole-fill` CLI integration.
 """Integration tests for production wiring of isotypical routing, Hodge hole-fill, and isogeny deltas."""
 
@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 
@@ -13,8 +14,10 @@ import numpy as np
 from safetensors.numpy import save_file
 
 from loom.cli import build_parser
+from loom.pack.fast_pack import pack_cartridge_pread
 from loom.pack.isogeny_delta import pack_isogeny_bridge_deltas, stackability_report_for_domains
-from loom.pack.schema import SCHEMA_VERSION, sha256_file
+from loom.pack.schema import SCHEMA_VERSION, sha256_file, validate_package
+from loom.runtime.nvme_store import RawSafetensorsExpertStore
 from loom.runtime.pager import CartridgeEntry, CartridgeLibraryIndex, CartridgePager
 
 
@@ -115,6 +118,70 @@ class TestProductionWiring(unittest.TestCase):
             man = json.loads(out_m.read_text())
             self.assertTrue(man["pruning"]["hodge_hole_fill"])
             self.assertEqual(man["pruning"]["k_kept"], 12)
+
+    def test_fused_bf16_pread_and_pack_cartridge(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            donor = root / "mock_bf16_donor"
+            donor.mkdir()
+            (donor / "config.json").write_text(json.dumps({"model_type": "qwen4_moe", "num_experts": 4}))
+            # Build minimal fused HF BF16 safetensors shard (gate_up_proj [4, 16, 8], down_proj [4, 8, 8])
+            gu_key = "model.language_model.layers.4.mlp.experts.gate_up_proj"
+            dn_key = "model.language_model.layers.4.mlp.experts.down_proj"
+            gu_u16 = np.arange(4 * 16 * 8, dtype=np.uint16).reshape(4, 16, 8)
+            dn_u16 = (np.arange(4 * 8 * 8, dtype=np.uint16) + 1000).reshape(4, 8, 8)
+            gu_bytes, dn_bytes = gu_u16.tobytes(), dn_u16.tobytes()
+            hdr = json.dumps({
+                gu_key: {"dtype": "BF16", "shape": [4, 16, 8], "data_offsets": [0, len(gu_bytes)]},
+                dn_key: {"dtype": "BF16", "shape": [4, 8, 8], "data_offsets": [len(gu_bytes), len(gu_bytes) + len(dn_bytes)]},
+            }).encode("utf-8")
+            shard = donor / "model-00001-of-00001.safetensors"
+            shard.write_bytes(struct.pack("<Q", len(hdr)) + hdr + gu_bytes + dn_bytes)
+            (donor / "model.safetensors.index.json").write_text(
+                json.dumps({"weight_map": {gu_key: shard.name, dn_key: shard.name}})
+            )
+
+            with RawSafetensorsExpertStore(donor) as store:
+                packed, _stats = store.read_expert_map({4: [1, 3]})
+            layer4 = packed[4]
+            self.assertEqual(set(layer4.keys()), {"gate_proj", "up_proj", "down_proj"})
+            self.assertEqual(set(layer4["gate_proj"].keys()), {"weight"})
+            g_arr, g_dt = layer4["gate_proj"]["weight"]
+            u_arr, u_dt = layer4["up_proj"]["weight"]
+            self.assertEqual(g_dt, "BF16")
+            self.assertEqual(u_dt, "BF16")
+            self.assertEqual(g_arr.shape, (2, 8, 8))
+            np.testing.assert_array_equal(g_arr, gu_u16[[1, 3], :8, :])
+            np.testing.assert_array_equal(u_arr, gu_u16[[1, 3], 8:, :])
+
+            out_cart = root / "bf16_test.loomcart"
+            pack_cartridge_pread(
+                donor,
+                {
+                    "domain_id": "bf16_test",
+                    "discovery_mechanism": "static_scry_3d_dc",
+                    "routing_policy": "shrinkage_renorm",
+                    "donor": {"model_id": "mock_bf16_donor"},
+                    "expert_map": {"4": [1, 3]},
+                },
+                out_cart,
+            )
+            man = json.loads((out_cart / "manifest.json").read_text())
+            self.assertEqual(man["expert_quantization"], {"bits": 16, "group_size": 0, "mode": "bf16"})
+            man_v = validate_package(out_cart, strict_mechanism=True)
+            self.assertEqual(man_v["expert_quantization"], {"bits": 16, "group_size": 0, "mode": "bf16"})
+
+    def test_size_normalized_auto_k_scoring(self) -> None:
+        entries = [
+            CartridgeEntry("compact_k2", None, {0: (0, 1)}),
+            CartridgeEntry("broad_k8", None, {0: (2, 3, 4, 5, 6, 7, 8, 9)}),
+        ]
+        idx = CartridgeLibraryIndex(entries, layer_start=0, num_layers=1, num_experts=12)
+        m = np.zeros(12, dtype=np.float32)
+        m[0:2] = 0.20  # compact total = 0.40
+        m[2:10] = 0.05  # broad total = 0.40 (smeared across 4x as many experts)
+        cands = idx.score_router_mass(m, idf_alpha=0.70, isotypical_beta=0.0)
+        self.assertEqual(cands[0].domain_id, "compact_k2")
 
 
 if __name__ == "__main__":

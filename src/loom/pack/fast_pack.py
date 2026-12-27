@@ -45,10 +45,13 @@ def pack_cartridge_pread(
 
     cfg_p = donor_dir / "config.json"
     cfg = json.loads(cfg_p.read_text(encoding="utf-8")) if cfg_p.is_file() else {}
-    q_cfg = cfg.get("quantization", {})
-    bits = int(q_cfg.get("bits", 4))
-    group_size = int(q_cfg.get("group_size", 64))
-    mode = str(q_cfg.get("mode", "affine"))
+    q_cfg = cfg.get("quantization")
+    if isinstance(q_cfg, Mapping) and q_cfg:
+        bits = int(q_cfg.get("bits", 4))
+        group_size = int(q_cfg.get("group_size", 64))
+        mode = str(q_cfg.get("mode", "affine"))
+    else:
+        bits, group_size, mode = 16, 0, "bf16"
 
     out_dir.mkdir(parents=True, exist_ok=True)
     sf_path = out_dir / "experts.safetensors"

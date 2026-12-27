@@ -120,9 +120,16 @@ class RawSafetensorsExpertStore:
 
         if key_fn is not None:
             self.key_fn = key_fn
+            self._fused_hf_prefix: str | None = None
+        elif any(k.endswith(".mlp.experts.gate_up_proj") for k in self._specs):
+            sample = next(k for k in self._specs if k.endswith(".mlp.experts.gate_up_proj"))
+            self._fused_hf_prefix = sample.split("layers.")[0]
+            self.key_fn = default_qwen35_key_fn
         elif any(k.startswith("language_model.model.layers.") for k in self._specs):
+            self._fused_hf_prefix = None
             self.key_fn = default_qwen35_key_fn
         else:
+            self._fused_hf_prefix = None
             self.key_fn = plain_model_key_fn
 
     def __len__(self) -> int:
@@ -187,6 +194,8 @@ class RawSafetensorsExpertStore:
     ) -> tuple[dict[int, dict[str, dict[str, tuple[np.ndarray, str]]]], dict[str, Any]]:
         """Read all requested `(layer, proj, attr)` expert slices sorted by `(shard, offset)`."""
         t0 = time.perf_counter()
+        if self._fused_hf_prefix is not None:
+            return self._read_fused_hf_expert_map(expert_map, t0)
         tasks: list[tuple[Path, int, int, str, str, str, list[int]]] = []
         for li, eids in sorted(expert_map.items()):
             clean_ids = sorted({int(e) for e in eids})
@@ -214,6 +223,42 @@ class RawSafetensorsExpertStore:
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
         return result, stats
+
+    def _read_fused_hf_expert_map(
+        self,
+        expert_map: Mapping[int, Sequence[int]],
+        t0: float,
+    ) -> tuple[dict[int, dict[str, dict[str, tuple[np.ndarray, str]]]], dict[str, Any]]:
+        """Read unquantized fused HF BF16/FP16 `gate_up_proj` + `down_proj` via `os.pread`."""
+        pref = self._fused_hf_prefix or ""
+        tasks: list[tuple[Path, int, int, str, str, list[int]]] = []
+        for li, eids in sorted(expert_map.items()):
+            clean_ids = sorted({int(e) for e in eids})
+            if not clean_ids:
+                continue
+            for kind in ("gate_up_proj", "down_proj"):
+                k = f"{pref}layers.{int(li)}.mlp.experts.{kind}"
+                spec = self._specs.get(k)
+                if spec is not None:
+                    tasks.append((spec.shard_path, spec.data_start, int(li), kind, k, clean_ids))
+        tasks.sort(key=lambda t: (str(t[0]), t[1]))
+        result: dict[int, dict[str, dict[str, tuple[np.ndarray, str]]]] = {}
+        total_bytes = 0
+        for _, _, li, kind, k, clean_ids in tasks:
+            arr, dt = self.read_tensor_rows(k, clean_ids)
+            total_bytes += int(arr.nbytes)
+            if kind == "gate_up_proj":
+                mid = arr.shape[1] // 2
+                result.setdefault(li, {}).setdefault("gate_proj", {})["weight"] = (np.ascontiguousarray(arr[:, :mid, :]), dt)
+                result.setdefault(li, {}).setdefault("up_proj", {})["weight"] = (np.ascontiguousarray(arr[:, mid:, :]), dt)
+            else:
+                result.setdefault(li, {}).setdefault("down_proj", {})["weight"] = (arr, dt)
+        return result, {
+            "n_layers": len(result),
+            "n_experts": sum(len(set(v)) for v in expert_map.values()),
+            "read_mb": round(total_bytes / 1e6, 2),
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
 
     def write_dynamic_safetensors(
         self,

@@ -279,7 +279,7 @@ class LiveCoProcessorBackend:
     def __init__(
         self, *, core_dir: Path, spec: CoreArchSpec, cart_dirs: Sequence[Path], host_key: str = "qwen35_4b",
         key_dir: Path | None = None, base_glue_dir: Path | None = None, max_active: int = 1,
-        bf16_host: bool = False, verify_sha: bool = False, isotypical_beta: float = 0.5, quotient_gate: bool = True,
+        bf16_host: bool = False, verify_sha: bool = False, isotypical_beta: float = 0.80, quotient_gate: bool = True,
     ) -> None:
         import mlx.core as mx
         from mlx_lm import load as mlx_load

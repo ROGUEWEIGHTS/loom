@@ -93,7 +93,7 @@ class SparseCartridgeMoeBlock(nn.Module):
     def mounted_bytes(self) -> int:
         if self._projs is None:
             return 0
-        return sum(int(w.nbytes) + int(sc.nbytes) + (int(bi.nbytes) if bi is not None else 0) for w, sc, bi in self._projs.values())
+        return sum(int(w.nbytes) + (int(sc.nbytes) if sc is not None else 0) + (int(bi.nbytes) if bi is not None else 0) for w, sc, bi in self._projs.values())
 
     def set_const_shared_scale(self, scalar: float | None) -> None:
         self._const_shared_scale = None if scalar is None else mx.array(float(scalar), dtype=mx.bfloat16)
@@ -170,6 +170,8 @@ class SparseCartridgeMoeBlock(nn.Module):
 
     def _qmm(self, x: mx.array, proj_name: str, local_inds: mx.array) -> mx.array:
         w, sc, bi = self._projs[proj_name]
+        if sc is None:
+            return mx.gather_mm(x.astype(w.dtype), w.swapaxes(-1, -2), rhs_indices=local_inds, sorted_indices=False)
         return mx.gather_qmm(
             x, w, sc, bi, rhs_indices=local_inds, transpose=True,
             group_size=self.group_size, bits=self.bits, mode=self.mode, sorted_indices=False,
@@ -274,13 +276,17 @@ def load_and_merge_cartridges(
                 for proj in ("gate_proj", "up_proj", "down_proj"):
                     wk, sck, bk = f"L{li}_{proj}_weight", f"L{li}_{proj}_scales", f"L{li}_{proj}_biases"
                     if sf_dict is not None:
-                        w_all, sc_all, bi_all = sf_dict[wk], sf_dict[sck], sf_dict.get(bk)
+                        w_all, sc_all, bi_all = sf_dict[wk], sf_dict.get(sck), sf_dict.get(bk)
                     else:
                         w_all = _to_mx_quant(npz_obj[wk], "weight")
-                        sc_all = _to_mx_quant(npz_obj[sck], "scales")
+                        sc_all = _to_mx_quant(npz_obj[sck], "scales") if sck in npz_obj.files else None
                         bi_all = _to_mx_quant(npz_obj[bk], "biases") if bk in npz_obj.files else None
                     for pos, eid_i in new_positions:
-                        ldict.setdefault(eid_i, {})[proj] = (w_all[pos], sc_all[pos], bi_all[pos] if bi_all is not None else None)
+                        ldict.setdefault(eid_i, {})[proj] = (
+                            w_all[pos],
+                            sc_all[pos] if sc_all is not None else None,
+                            bi_all[pos] if bi_all is not None else None,
+                        )
         finally:
             if npz_obj is not None:
                 npz_obj.close()
@@ -297,7 +303,7 @@ def load_and_merge_cartridges(
         pdict: dict[str, tuple[mx.array, mx.array, mx.array | None]] = {}
         for proj in ("gate_proj", "up_proj", "down_proj"):
             ws = mx.stack([ldict[e][proj][0] for e in sorted_eids], axis=0)
-            scs = mx.stack([ldict[e][proj][1] for e in sorted_eids], axis=0)
+            scs = mx.stack([ldict[e][proj][1] for e in sorted_eids], axis=0) if ldict[sorted_eids[0]][proj][1] is not None else None
             bis = mx.stack([ldict[e][proj][2] for e in sorted_eids], axis=0) if ldict[sorted_eids[0]][proj][2] is not None else None
             pdict[proj] = (ws, scs, bis)
         merged_projs[li] = pdict

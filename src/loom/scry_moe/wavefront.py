@@ -35,12 +35,14 @@ _DTYPE_NP: dict[str, np.dtype] = {
 
 
 def _detect_donor_expert_quant(donor_dir: Path) -> tuple[int, int]:
-    """Read default MoE switch_mlp (bits, group_size) from donor config.json."""
+    """Read default MoE switch_mlp (bits, group_size) from donor config.json (16, 0 for full BF16)."""
     cfg_p = Path(donor_dir) / "config.json"
     if not cfg_p.is_file():
         return 4, 64
-    q_cfg = json.loads(cfg_p.read_text(encoding="utf-8")).get("quantization", {})
-    return int(q_cfg.get("bits", 4)), int(q_cfg.get("group_size", 64))
+    q_cfg = json.loads(cfg_p.read_text(encoding="utf-8")).get("quantization")
+    if isinstance(q_cfg, dict) and q_cfg:
+        return int(q_cfg.get("bits", 4)), int(q_cfg.get("group_size", 64))
+    return 16, 0
 
 
 def _np_to_mx(arr: np.ndarray, dtype_str: str) -> Any:
@@ -173,10 +175,11 @@ def capture_wavefront_on_manifold(
         projs = {}
         for p in ("gate_proj", "up_proj", "down_proj"):
             w, wdt = pdict[p]["weight"]
-            sc, sdt = pdict[p]["scales"]
+            sc_pair = pdict[p].get("scales")
             bi_pair = pdict[p].get("biases")
+            sc = _np_to_mx(sc_pair[0], sc_pair[1]) if sc_pair is not None else None
             bi = _np_to_mx(bi_pair[0], bi_pair[1]) if bi_pair is not None else None
-            projs[p] = (_np_to_mx(w, wdt), _np_to_mx(sc, sdt), bi)
+            projs[p] = (_np_to_mx(w, wdt), sc, bi)
         lyr.mlp.mount_experts(track_ids, projs, bits=int(bits), group_size=int(group_size))
 
         next_states = []

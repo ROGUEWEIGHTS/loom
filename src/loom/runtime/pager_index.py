@@ -313,7 +313,11 @@ class CartridgeLibraryIndex:
         marg_scores = (self.spec_mat @ unc) / denom
         idf_scores = (self.spec_idf_mat @ unc) / denom
         idf_norm = float(self.idf_weights.max()) if self.idf_weights.size else 1.0
-        base_combined = idf_alpha * (idf_scores / max(idf_norm, 1e-6)) + (1.0 - idf_alpha) * marg_scores
+        # Size-normalize across variable --auto-k cartridges (e.g. k=384 vs k=640) so larger k
+        # does not get an unearned head start over compact cartridges.
+        dc = np.maximum(self.distinctive_counts.astype(np.float32), 1.0)
+        size_scale = np.sqrt(dc / max(float(np.median(dc)), 1.0)) if dc.size else np.ones_like(dc)
+        base_combined = (idf_alpha * (idf_scores / max(idf_norm, 1e-6)) + (1.0 - idf_alpha) * marg_scores) / size_scale
 
         combined = base_combined
         ib, qb = float(isotypical_beta), float(quotient_beta)
