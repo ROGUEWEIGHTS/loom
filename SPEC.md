@@ -4,13 +4,14 @@ All Loom packages are plain directories containing a human-readable `manifest.js
 
 ---
 
-## 1. Three Independently Cacheable Packages
+## 1. Four Independently Cacheable Packages
 
 | Package | Directory | Typical Size | Purpose |
 |---|---|---:|---|
 | **LoomCore OS** | `LoomCore-*/` | `1.64 GB` (SU-01) · `2.84 GB` (Qwen4) · `5.52 GB` (397B) · `12.32 GB` (DeepSeek-V4.1) | Connected structural OS (`DeltaNet/QSA/4-HC`, 60L Hybrid MoE, 48L Qwen3-MoE, or 4-mHC MXFP8 DeepSeek-V4.1) + optional `L00` verbatim tape forge. Auto-detected from `config.json` by `loom.runtime.arch.detect_core_arch`. |
 | **Plato's Key** | `*.loomkey/` | `54–96 MB` (FP16) · **`14.7 MB`** (SVD-600) | Per-bus ridge linear map (`W_key`, `W_scale`) or low-rank SVD-compressed factors (`U_r`, `Vt_r`, `U_scale`, `Vt_scale` via `loom compress-key`) projecting host taps onto donor buses at `L_cut`. |
-| **Knowledge Cartridge** | `*.loomcart/` | `906 MB` (`k=512` Q4) or `~253 MB` delta | Sparse routed expert weights (`experts.safetensors`), mandatory routing policy (`zero_masked`, `renorm_if_hit`, `kept_mass`), strict `discovery_mechanism` enum, disjoint `control_map`, and SHA-256 digests. |
+| **Knowledge Cartridge** | `*.loomcart/` | `906 MB` (`k=512` Q4) · `~2.1–5.2 GB` (BF16) · `~253 MB` delta | Sparse routed expert weights (`experts.safetensors`), mandatory routing policy (`zero_masked`, `renorm_if_hit`, `kept_mass`, `shrinkage_renorm`), strict `discovery_mechanism` enum, disjoint `control_map`, and SHA-256 digests. |
+| **Native Looped Bundle** | `Loom-Core-*/` (`kind="loom_native"`) | `551 MiB` (FP32) · `100 MiB` (`GeoQ4`) + `12.6 MB` carts | From-scratch contractive looped `LoomVResLoopPlus` core + zero-FLOP SwiGLU cartridges verified by `loom.native.bundle` (`loom native inspect <bundle> --verify`). |
 
 ---
 
@@ -24,6 +25,7 @@ All Loom packages are plain directories containing a human-readable `manifest.js
 | `static_scry_3d` | Zero-prompt, zero-text 3D weight geometry + uncleaned static circuit graph. |
 | `static_scry_3d_blind` | Zero-prompt orthogonal-peeled unsupervised spectral + Louvain community discovery on static 3D weights. |
 | `manifold_scry_3d` | Unstructured natural raw `.txt` paragraphs run strictly through Standalone `LoomCore` OS (**0 Q&A templates, 0 donor forward passes**) projected onto the cached static `scry` 3D Atlas + `A_rw_dc`/`A_cf_dc` diffusion. |
+| `wavefront_scry_3d` | Unstructured natural raw `.txt` paragraphs via layer-by-layer `os.pread` Wavefront Cascade + Quiver Conduits + unsupervised `Simplex^2` token weighting + Base-Glue exclusion (**0 Q&A templates, 0 full-donor loads**). |
 | `prompt_rms_baseline` | Explicitly-labeled comparator harvested via forward-pass activation RMS on few-shot prompts through the full donor model. |
 | `unstructured_router_only_baseline` | Explicitly-labeled ablation/baseline selecting experts strictly from unstructured-text router top-k probabilities without `scry` 3D geometry. |
 | `random_ctrl` | Layer-matched strictly disjoint random expert set for built-in causal falsification. |

@@ -14,7 +14,7 @@ All notable changes to `rogueweights-loom` are documented in this file.
 
 ### Changed
 - **Full-precision BF16/FP32 first:** Retired legacy Q4 cartridge workflows in favor of unquantized BF16 Wavefront v2 cartridges and full-FP32 `Loom-Core-150M-v1` + native cartridges (with `GeoQ4` preserved as an opt-in `--geoq4` mobile/edge format).
-- **Expanded pure-CPU test & hygiene suite:** `83` passing pure-CPU unit and AST hygiene tests (`test_native_core.py`, `test_wavefront.py`, `test_sheaf_cohomology.py`, `test_equivariant_bsd_gate.py`, `test_selmer_dark_layers.py`, `test_dark_layer_rescue.py`, `test_compat_stack.py`, `test_hygiene.py`).
+- **Expanded pure-CPU test & hygiene suite:** `82` passing pure-CPU unit and AST hygiene tests (`test_native_core.py`, `test_wavefront.py`, `test_sheaf_cohomology.py`, `test_equivariant_bsd_gate.py`, `test_selmer_dark_layers.py`, `test_dark_layer_rescue.py`, `test_compat_stack.py`, `test_hygiene.py`).
 
 ## [0.5.0] — 2026-12-26
 

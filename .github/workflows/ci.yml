@@ -44,3 +44,10 @@ jobs:
           loom chat --help
           loom compat --help
           loom compat
+          loom native --help
+          loom native generate --help
+          loom native console --help
+          loom native inspect --help
+          loom remote-inspect --help
+          loom remote-extract-core --help
+          loom remote-pack-cart --help

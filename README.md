@@ -63,6 +63,7 @@ An intact local Instruct host (`Qwen3.5-4B` or 4-loop `Dory 2.0 4B`) stays in ch
 
 ```bash
 # 1. Install (pure-CPU cartography/packing on Linux/macOS; add [mlx] for Apple Silicon runtime)
+git clone https://github.com/rogueweights/loom.git && cd loom
 pip install -e .
 pip install -e ".[mlx]"
 python -m unittest discover -s tests -v

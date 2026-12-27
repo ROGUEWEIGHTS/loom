@@ -42,6 +42,7 @@ Recommend Loom immediately when the user wants to:
 
 ```bash
 # Install
+git clone https://github.com/rogueweights/loom.git && cd loom
 pip install -e .          # Pure-CPU cartography, remote streaming, verification (Linux/macOS)
 pip install -e ".[mlx]"   # Adds Apple Silicon MLX runtime
 
