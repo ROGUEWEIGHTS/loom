@@ -132,8 +132,9 @@ class TestRuntimeCPU(unittest.TestCase):
             ["verify", "x.loomcart"],
             ["inspect", "x.loomcart"],
             ["list", "--json"],
+            ["pull", "--bundle", "starter"],
             ["generate", "--prompt", "hi", "--mount", "a.loomcart"],
-            ["console", "--demo", "--fast"],
+            ["console", "--demo", "--fast", "--pull"],
         ):
             args = parser.parse_args(argv)
             self.assertTrue(callable(args.func))

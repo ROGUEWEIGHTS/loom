@@ -2,7 +2,7 @@
 
 **Zero-data 3D weight-geometry MoE cartography, standalone `2.8–5.5 GB` `LoomCore` Reasoning OS, Round-Trip Specialist Co-Processor, and OpenAI-compatible hot-swappable `.loomcart/` Knowledge Cartridges.**
 
-[![Release](https://img.shields.io/badge/Release-v0.3.0-10b981.svg)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.3.1-10b981.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
 [![Runtime](https://img.shields.io/badge/MLX-Pure%20MLX%20Standalone-black.svg)](src/loom/runtime/qwen4_backbone.py)
@@ -155,7 +155,12 @@ python -m unittest discover -s tests -v
 # Install with Apple Silicon MLX runtime
 pip install -e ".[mlx]"
 
-# 1. Stream-extract standalone LoomCore OS (< 3 GB RAM, zero 35B load)
+# 0. Quickest start: pull prebuilt LoomCore + .loomkey + cartridges from Hugging Face (SHA-256 verified)
+loom pull --bundle starter        # ~4.8 GB (+ ~3 GB host); includes disjoint .ctrl for live [R] toggle
+loom pull --bundle scry           # zero-prompt static_base_glue_dc_rwcf + 6 manifold_scry_3d cartridges
+loom console                      # press [R] live to toggle the disjoint random control
+
+# 1. Or stream-extract standalone LoomCore OS locally (< 3 GB RAM, zero 35B load)
 loom extract-core --donor-dir /path/to/qwen4-mlx --out-dir ~/.cache/loom/LoomCore-qwen4
 
 # 2. Scan reusable zero-prompt scry 3D MoE Atlas (Qwen4 SwiGLU or Gemma-4 GeGLU)

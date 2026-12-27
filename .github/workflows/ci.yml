@@ -27,6 +27,7 @@ jobs:
         run: |
           loom --version
           loom --help
+          loom pull --help
           loom discover --help
           loom delta-pack --help
           loom verify --help

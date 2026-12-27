@@ -101,6 +101,14 @@ def run_generate_cli(args: argparse.Namespace) -> None:
 
 
 def run_console_cli(args: argparse.Namespace) -> None:
+    if getattr(args, "pull", False):
+        from loom.runtime.hub import ensure_ready
+
+        ensure_ready(
+            host_key=args.host,
+            bundle="chimera" if args.demo else "starter",
+            loom_dir=args.models_dir,
+        )
     from loom.runtime.console import LoomConsole
 
     con = LoomConsole(

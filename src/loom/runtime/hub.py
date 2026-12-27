@@ -1,0 +1,297 @@
+# Depends on: __future__, argparse, dataclasses, os, pathlib, typing, loom.pack.schema, loom.runtime.catalog (lazy huggingface_hub).
+# Provides: Hugging Face Hub pull for LoomCore, .loomkey host adapters, and scry + legacy Q4 .loomcart cartridges (plus .ctrl controls) with SHA-256 verification and `loom pull` CLI wiring.
+"""Hugging Face Hub download and SHA-256 verification for RogueWeights Loom packages."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import os
+from pathlib import Path
+from typing import Any, Sequence
+
+from loom.pack.schema import validate_loomcore, validate_package
+from loom.runtime.catalog import HOST_SPECS, SLOT_SPECS, default_loom_dir
+
+DEFAULT_HF_ORG = os.environ.get("LOOM_HF_ORG", "RogueWeights")
+
+LEGACY_CART_TEMPLATE = "{domain_id}__qwen4_35b_biq4triq2__L04__k512.loomcart"
+
+# Published v0.2 scry cartridges (strict discovery_mechanism: static_scry_3d* / manifold_scry_3d)
+SCRY_CARTRIDGE_DIRS: dict[str, str] = {
+    "static_base_glue_dc_rwcf": "static_base_glue_dc_rwcf__qwen4_L04.loomcart",
+    "swahili_vocab": "swahili_vocab__manifold_scry_3d__L04__k512.loomcart",
+    "finnish_vocab": "finnish_vocab__manifold_scry_3d__L04__k512.loomcart",
+    "arabic_vocab": "arabic_vocab__manifold_scry_3d__L04__k512.loomcart",
+    "python_unix_cli": "python_unix_cli__manifold_scry_3d__L04__k512.loomcart",
+    "sql_patterns": "sql_patterns__manifold_scry_3d__L04__k512.loomcart",
+    "hard_mult_2x2": "hard_mult_2x2__manifold_scry_3d__L04__k512.loomcart",
+    "blind_c16_law_econ_gov": "blind_c16_law_econ_gov__static_scry_3d.loomcart",
+    "blind_c10_biochem_bio_med": "blind_c10_biochem_bio_med__static_scry_3d.loomcart",
+}
+
+# Published v0.1 comparator cartridges (ship with disjoint .ctrl controls for live [R] toggle)
+LEGACY_CARTRIDGE_DOMAINS: tuple[str, ...] = (
+    "swahili_vocab",
+    "finnish_vocab",
+    "japanese_kanji",
+    "korean_hangul",
+    "rust_systems",
+    "music_theory",
+    "hex_binary_math",
+    "sql_patterns",
+    "python_unix_cli",
+    "hard_mult_2x2",
+)
+
+BUNDLES: dict[str, tuple[str, ...]] = {
+    "starter": ("swahili_vocab",),
+    "polyglot": ("swahili_vocab", "finnish_vocab", "japanese_kanji", "korean_hangul"),
+    "chimera": (
+        "swahili_vocab", "finnish_vocab", "japanese_kanji", "korean_hangul",
+        "rust_systems", "music_theory", "sql_patterns", "python_unix_cli",
+    ),
+    "all": LEGACY_CARTRIDGE_DOMAINS,
+    "scry-starter": ("static_base_glue_dc_rwcf", "swahili_vocab"),
+    "scry": (
+        "static_base_glue_dc_rwcf", "swahili_vocab", "finnish_vocab",
+        "arabic_vocab", "python_unix_cli", "sql_patterns", "hard_mult_2x2",
+    ),
+    "blind": ("static_base_glue_dc_rwcf", "blind_c16_law_econ_gov", "blind_c10_biochem_bio_med"),
+}
+
+_SCRY_ONLY_BUNDLES = frozenset({"scry-starter", "scry", "blind"})
+
+_ALIASES: dict[str, str] = {
+    "hex": "hex_binary_math",
+    "math": "hard_mult_2x2",
+    "math 2x2": "hard_mult_2x2",
+    "base-glue": "static_base_glue_dc_rwcf",
+    "base_glue": "static_base_glue_dc_rwcf",
+    "glue": "static_base_glue_dc_rwcf",
+    "blind_c16": "blind_c16_law_econ_gov",
+    "blind-c16": "blind_c16_law_econ_gov",
+    "blind_c10": "blind_c10_biochem_bio_med",
+    "blind-c10": "blind_c10_biochem_bio_med",
+}
+
+
+@dataclass(frozen=True)
+class CartridgePullSpec:
+    domain_id: str
+    remote_dir: str
+    local_subdir: str
+    is_scry: bool
+    has_ctrl: bool
+
+
+def _resolve_token_domains(items: Sequence[str]) -> tuple[list[str], bool]:
+    by_key = {k.lower(): dom for k, dom, _, _ in SLOT_SPECS}
+    by_label = {lbl.lower(): dom for _, dom, lbl, _ in SLOT_SPECS}
+    valid = set(LEGACY_CARTRIDGE_DOMAINS) | set(SCRY_CARTRIDGE_DIRS)
+
+    domains: list[str] = []
+    force_scry = False
+    for raw in items:
+        tok = raw.strip().lower()
+        if tok in BUNDLES:
+            domains.extend(BUNDLES[tok])
+            if tok in _SCRY_ONLY_BUNDLES:
+                force_scry = True
+        elif tok in by_key:
+            domains.append(by_key[tok])
+        elif tok in by_label:
+            domains.append(by_label[tok])
+        elif tok in _ALIASES:
+            domains.append(_ALIASES[tok])
+        elif tok in valid:
+            domains.append(tok)
+        else:
+            raise KeyError(
+                f"Unknown cartridge or bundle {raw!r}; bundles={sorted(BUNDLES)}, "
+                f"domains={sorted(valid)}"
+            )
+    return list(dict.fromkeys(domains)), force_scry
+
+
+def resolve_cartridge_specs(items: Sequence[str], *, prefer_scry: bool = False) -> list[CartridgePullSpec]:
+    """Expand cartridge names, slot keys, or bundle names into concrete HF pull specs."""
+    domains, bundle_scry = _resolve_token_domains(items)
+    use_scry = prefer_scry or bundle_scry
+    legacy_set = set(LEGACY_CARTRIDGE_DOMAINS)
+    specs: list[CartridgePullSpec] = []
+    for dom in domains:
+        in_scry = dom in SCRY_CARTRIDGE_DIRS
+        in_legacy = dom in legacy_set
+        if in_scry and (use_scry or not in_legacy):
+            specs.append(CartridgePullSpec(
+                domain_id=dom,
+                remote_dir=SCRY_CARTRIDGE_DIRS[dom],
+                local_subdir="cartridges_scry_q4",
+                is_scry=True,
+                has_ctrl=False,
+            ))
+        else:
+            specs.append(CartridgePullSpec(
+                domain_id=dom,
+                remote_dir=LEGACY_CART_TEMPLATE.format(domain_id=dom),
+                local_subdir="cartridges_q4",
+                is_scry=False,
+                has_ctrl=True,
+            ))
+    return specs
+
+
+def pull_core(
+    *,
+    variant: str = "lite",
+    loom_dir: Path | None = None,
+    hf_org: str = DEFAULT_HF_ORG,
+    verify_sha: bool = True,
+) -> Path:
+    """Download LoomCore from Hugging Face Hub into LOOM_HOME and verify SHA-256 digests."""
+    from huggingface_hub import snapshot_download
+
+    if variant not in ("lite", "q4"):
+        raise ValueError(f"Unknown LoomCore variant {variant!r}; expected 'lite' or 'q4'")
+    root = Path(loom_dir).expanduser() if loom_dir else default_loom_dir()
+    repo_id = f"{hf_org}/loom-core-qwen4-{variant}"
+    dst = root / f"LoomCore-v1.1-qwen4-{variant}"
+    dst.mkdir(parents=True, exist_ok=True)
+    snapshot_download(repo_id=repo_id, local_dir=str(dst))
+    if verify_sha:
+        validate_loomcore(dst)
+    return dst
+
+
+def pull_key(
+    host_key: str = "olmo2_1b",
+    *,
+    loom_dir: Path | None = None,
+    hf_org: str = DEFAULT_HF_ORG,
+    verify_sha: bool = True,
+) -> Path:
+    """Download a compact scaled-FP16 .loomkey/ adapter from Hugging Face Hub and verify SHA-256."""
+    from huggingface_hub import snapshot_download
+
+    if host_key not in HOST_SPECS:
+        raise KeyError(f"Unknown host {host_key!r}; supported={sorted(HOST_SPECS)}")
+    hspec = HOST_SPECS[host_key]
+    root = Path(loom_dir).expanduser() if loom_dir else default_loom_dir()
+    keys_root = root / "keys_fp16"
+    keys_root.mkdir(parents=True, exist_ok=True)
+    repo_id = f"{hf_org}/loom-keys-qwen4"
+    snapshot_download(
+        repo_id=repo_id,
+        local_dir=str(keys_root),
+        allow_patterns=[f"{hspec.key_filename}/*"],
+    )
+    dst = keys_root / hspec.key_filename
+    if verify_sha:
+        validate_package(dst)
+    return dst
+
+
+def pull_cartridges(
+    names: Sequence[str],
+    *,
+    prefer_scry: bool = False,
+    include_controls: bool = True,
+    loom_dir: Path | None = None,
+    hf_org: str = DEFAULT_HF_ORG,
+    verify_sha: bool = True,
+) -> list[Path]:
+    """Download Q4 .loomcart/ packages (and optional disjoint .ctrl controls) and verify SHA-256."""
+    from huggingface_hub import snapshot_download
+
+    specs = resolve_cartridge_specs(names, prefer_scry=prefer_scry)
+    root = Path(loom_dir).expanduser() if loom_dir else default_loom_dir()
+    repo_id = f"{hf_org}/loom-cartridges-qwen4-q4"
+
+    by_subdir: dict[str, list[CartridgePullSpec]] = {}
+    for sp in specs:
+        by_subdir.setdefault(sp.local_subdir, []).append(sp)
+
+    out_paths: list[Path] = []
+    for subdir, group in by_subdir.items():
+        dst_root = root / subdir
+        dst_root.mkdir(parents=True, exist_ok=True)
+        patterns: list[str] = []
+        for sp in group:
+            patterns.append(f"{sp.remote_dir}/*")
+            if include_controls and sp.has_ctrl:
+                patterns.append(f"{sp.remote_dir}.ctrl/*")
+        snapshot_download(repo_id=repo_id, local_dir=str(dst_root), allow_patterns=patterns)
+
+        for sp in group:
+            cp = dst_root / sp.remote_dir
+            if verify_sha:
+                validate_package(cp, strict_mechanism=sp.is_scry)
+                ctrl = dst_root / f"{sp.remote_dir}.ctrl"
+                if include_controls and sp.has_ctrl and ctrl.is_dir():
+                    validate_package(ctrl, strict_mechanism=False)
+            out_paths.append(cp)
+    return out_paths
+
+
+def ensure_ready(
+    *,
+    host_key: str = "olmo2_1b",
+    bundle: str = "starter",
+    prefer_scry: bool = False,
+    loom_dir: Path | None = None,
+    hf_org: str = DEFAULT_HF_ORG,
+    include_controls: bool = True,
+) -> dict[str, Any]:
+    """Pull missing LoomCore + host .loomkey + cartridge bundle in one call."""
+    core_p = pull_core(variant="lite", loom_dir=loom_dir, hf_org=hf_org)
+    key_p = pull_key(host_key, loom_dir=loom_dir, hf_org=hf_org)
+    carts_p = pull_cartridges(
+        [bundle],
+        prefer_scry=prefer_scry,
+        include_controls=include_controls,
+        loom_dir=loom_dir,
+        hf_org=hf_org,
+    )
+    return {"core_dir": core_p, "key_dir": key_p, "cart_dirs": carts_p}
+
+
+def _cmd_pull(args: argparse.Namespace) -> None:
+    root = args.models_dir or args.loom_dir
+    verify = not args.no_verify
+    if not args.skip_core:
+        p = pull_core(variant=args.core_variant, loom_dir=root, hf_org=args.hf_org, verify_sha=verify)
+        print(f"[OK] LoomCore verified at {p}")
+    if not args.skip_key:
+        kp = pull_key(args.host, loom_dir=root, hf_org=args.hf_org, verify_sha=verify)
+        print(f"[OK] Host .loomkey verified at {kp}")
+    targets = list(args.cartridges) if args.cartridges else [args.bundle]
+    paths = pull_cartridges(
+        targets,
+        prefer_scry=args.scry,
+        include_controls=not args.no_controls,
+        loom_dir=root,
+        hf_org=args.hf_org,
+        verify_sha=verify,
+    )
+    for cp in paths:
+        note = "scry" if cp.parent.name == "cartridges_scry_q4" else "legacy v0.1 comparator"
+        print(f"[OK] Cartridge verified ({note}) at {cp}")
+
+
+def add_pull_subcommand(sub: Any) -> None:
+    """Register `loom pull` on the unified CLI subparser."""
+    p = sub.add_parser("pull", help="Download LoomCore, .loomkey, and Q4 .loomcart packs from Hugging Face Hub")
+    p.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, polyglot, chimera, all, scry, blind)")
+    p.add_argument("--bundle", default="starter", choices=sorted(BUNDLES))
+    p.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
+    p.add_argument("--core-variant", default="lite", choices=("lite", "q4"))
+    p.add_argument("--models-dir", type=Path, default=None, help="Target LOOM_HOME directory (default: ~/.cache/loom)")
+    p.add_argument("--loom-dir", type=Path, default=None, help="Alias for --models-dir")
+    p.add_argument("--hf-org", default=DEFAULT_HF_ORG)
+    p.add_argument("--scry", action="store_true", help="Prefer v0.2 static_scry_3d/manifold_scry_3d cartridges when available")
+    p.add_argument("--skip-core", action="store_true")
+    p.add_argument("--skip-key", action="store_true")
+    p.add_argument("--no-controls", action="store_true")
+    p.add_argument("--no-verify", action="store_true")
+    p.set_defaults(func=_cmd_pull)

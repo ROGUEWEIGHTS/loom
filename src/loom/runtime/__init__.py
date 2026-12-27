@@ -1,5 +1,5 @@
-# Depends on: __future__, loom.runtime.{arch,auto_pager,catalog,nvme_store,pager,qwen35_engine,qwen35_streamer,server_protocol}.
-# Provides: Pure-CPU runtime catalog, architecture detection, Automatic Cartridge Pager, zero-shard-load NVMe store, Qwen3.5-397B runtime/streamers, and OpenAI serve protocol exports (MLX runtime modules are imported lazily).
+# Depends on: __future__, loom.runtime.{arch,auto_pager,catalog,hub,nvme_store,pager,qwen35_engine,qwen35_streamer,server_protocol}.
+# Provides: Pure-CPU runtime catalog, Hugging Face Hub pull helpers, architecture detection, Automatic Cartridge Pager, zero-shard-load NVMe store, Qwen3.5-397B runtime/streamers, and OpenAI serve protocol exports (MLX runtime modules are imported lazily).
 """Pure-MLX standalone LoomCore runtime, Auto-Pager, NVMe expert store, HTTP server, and deck."""
 
 from __future__ import annotations
@@ -19,6 +19,16 @@ from loom.runtime.catalog import (
     recommend_prompt,
     score_zeroshot_item,
     summarize_dissociation,
+)
+from loom.runtime.hub import (
+    BUNDLES,
+    DEFAULT_HF_ORG,
+    CartridgePullSpec,
+    ensure_ready,
+    pull_cartridges,
+    pull_core,
+    pull_key,
+    resolve_cartridge_specs,
 )
 from loom.runtime.nvme_store import PromptCompiledExpertPager, RawSafetensorsExpertStore
 from loom.runtime.pager import (
@@ -40,14 +50,17 @@ from loom.runtime.server_protocol import ChatRequest, MockLoomBackend, parse_cha
 
 __all__ = [
     "AutoPagingController",
+    "BUNDLES",
     "CHIMERA_KEYS",
     "CartridgeEntry",
     "CartridgeLibraryIndex",
     "CartridgePager",
+    "CartridgePullSpec",
     "CartridgeSlot",
     "ChatRequest",
     "CoreArchSpec",
     "CrossFamily397BStreamer",
+    "DEFAULT_HF_ORG",
     "HOST_SPECS",
     "HostSpec",
     "MockLoomBackend",
@@ -66,9 +79,14 @@ __all__ = [
     "default_loom_dir",
     "detect_core_arch",
     "discover_loom_assets",
+    "ensure_ready",
     "parse_chat_request",
+    "pull_cartridges",
+    "pull_core",
+    "pull_key",
     "recommend_prompt",
     "resolve_cartridge_chain",
+    "resolve_cartridge_specs",
     "score_zeroshot_item",
     "select_prompt_compiled_experts",
     "summarize_dissociation",

@@ -275,6 +275,9 @@ def discover_loom_assets(
     slots: list[CartridgeSlot] = []
     for key, dom, label, tag in SLOT_SPECS:
         cdir, ctrl = found_carts.get(dom, (None, None))
+        if cdir is None and key == "7" and "hex_binary_math" in found_carts:
+            dom, label, tag = "hex_binary_math", "Hex/Bits", "STEM"
+            cdir, ctrl = found_carts[dom]
         mb, k, bits, mech = _cart_stats(cdir) if cdir is not None else (0.0, 0, 4, "not_installed")
         slots.append(CartridgeSlot(
             key=key, domain_id=dom, label=label, tag=tag,

@@ -1,5 +1,5 @@
-# Depends on: __future__, argparse, json, pathlib, sys, typing, numpy, loom.pack.{bridge,delta,schema}, loom.runtime.{catalog,serve}, loom.scry_moe.{communities,discovery,graph}.
-# Provides: Unified `loom` CLI covering the full scry -> Loom lifecycle (extract-core, scan-atlas, discover, pack-cart, delta-pack, fit-key, inspect, verify, list, generate, console, serve, chat).
+# Depends on: __future__, argparse, json, pathlib, sys, typing, numpy, loom.pack.{bridge,delta,fast_pack,schema}, loom.runtime.{catalog,hub,serve}, loom.scry_moe.{communities,discovery,graph}.
+# Provides: Unified `loom` CLI covering the full scry -> Loom lifecycle (pull, extract-core, scan-atlas, discover, pack-cart, delta-pack, fit-key, inspect, verify, list, generate, console, serve, chat).
 """Unified CLI for RogueWeights Loom (`scry -> LoomCore -> .loomcart`)."""
 
 from __future__ import annotations
@@ -331,13 +331,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--demo", action="store_true")
     p.add_argument("--fast", action="store_true")
     p.add_argument("--pace", type=float, default=1.4)
+    p.add_argument("--pull", action="store_true", help="Auto-pull missing starter/chimera packages from Hugging Face before launching")
     p.add_argument("--no-color", action="store_true")
     p.add_argument("--verify-sha", action="store_true")
     p.set_defaults(func=_cmd_console)
 
     from loom.pack.fast_pack import add_v03_pack_subcommands
+    from loom.runtime.hub import add_pull_subcommand
     from loom.runtime.serve import add_serve_subcommands
 
+    add_pull_subcommand(sub)
     add_v03_pack_subcommands(sub)
     add_serve_subcommands(sub)
     return ap

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rogueweights-loom"
-version = "0.3.0"
+version = "0.3.1"
 description = "Zero-data 3D MoE weight-geometry cartography, standalone LoomCore OS, Round-Trip Co-Processor, and OpenAI-compatible hot-swappable Knowledge Cartridges."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -25,6 +25,7 @@ dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
     "safetensors>=0.4",
+    "huggingface-hub>=0.24",
 ]
 
 [project.optional-dependencies]
