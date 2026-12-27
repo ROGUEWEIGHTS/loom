@@ -74,9 +74,11 @@ loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit --manifest pharma_397
 loom compat
 loom compat --stack cart_a.loomcart cart_b.loomcart
 
-# 5. Run native looped LoomVResLoopPlus core + zero-FLOP cartridges
-loom native inspect /path/to/flagship_150m
-loom native console /path/to/flagship_150m --k 4
+# 5. Pull & run our custom looped Loom-Core-150M-v1 + 7 zero-FLOP cartridges
+loom pull --model Loom-Core-150M-v1               # Full FP32 + GeoQ4 + 7 FP32 carts (add --geoq4 for <200 MB edge)
+loom native inspect Loom-Core-150M-v1 --verify    # SHA-256 verification
+loom native console --mount-all --adaptive-halt   # Interactive REPL (/k 2..16, /adaptive on|off, /mount)
+loom native generate --pull --mount-all --adaptive-halt --json --prompt "The Welsh word for river is"
 ```
 
 ## Honest Operating Limits & Truthfulness Rules

@@ -11,7 +11,34 @@ from pathlib import Path
 from typing import Any
 
 from loom.native.adaptive_halt import AdaptiveHaltConfig
-from loom.native.bundle import resolve_native_bundle, validate_native_bundle
+from loom.native.bundle import (
+    default_native_model_dir,
+    pull_native_model,
+    resolve_native_bundle,
+    validate_native_bundle,
+)
+
+
+def _resolve_model_arg(
+    model_arg: str | Path,
+    *,
+    loom_dir: Path | None = None,
+    auto_pull: bool = False,
+    geoq4_only: bool = False,
+) -> Path:
+    """Resolve a local path OR short model alias (`Loom-Core-150M-v1`), auto-pulling if `--pull` is set."""
+    p = Path(str(model_arg)).expanduser()
+    if p.exists():
+        return p
+    cached = default_native_model_dir(str(model_arg), loom_dir=loom_dir)
+    if cached.is_dir():
+        return cached
+    if auto_pull:
+        return pull_native_model(str(model_arg), loom_dir=loom_dir, geoq4_only=geoq4_only, verify_sha=True)
+    raise FileNotFoundError(
+        f"Native model {str(model_arg)!r} not found at {p} or {cached}.\n"
+        f"Download it first with:\n  loom pull --model {model_arg}"
+    )
 
 
 def generate_stream_native(
@@ -57,9 +84,10 @@ def generate_stream_native(
 
 
 def _cmd_native_inspect(args: argparse.Namespace) -> None:
-    p = Path(args.path).expanduser()
+    p = _resolve_model_arg(args.path, loom_dir=args.models_dir, auto_pull=args.pull)
     if (p / "manifest.json").is_file():
-        m = validate_native_bundle(p, verify_sha=args.verify)
+        ignore = ("weights_fp32.safetensors",) if not (p / "weights_fp32.safetensors").is_file() else ()
+        m = validate_native_bundle(p, verify_sha=args.verify, ignore_missing=ignore)
         total_mb = round(sum(int(v["bytes"]) for v in m["files"].values()) / 1e6, 2)
         out = {
             "model_id": m.get("model_id"),
@@ -86,13 +114,14 @@ def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[st
     from tokenizers import Tokenizer
     from loom.native.vresloop import load_native_model
 
+    model_path = _resolve_model_arg(args.model, loom_dir=args.models_dir, auto_pull=args.pull, geoq4_only=args.geoq4)
     info = resolve_native_bundle(
-        args.model, tokenizer_path=args.tokenizer, cart_dir=args.cart_dir, use_geoq4=args.geoq4,
+        model_path, tokenizer_path=args.tokenizer, cart_dir=args.cart_dir, use_geoq4=args.geoq4,
     )
     if info["tokenizer_path"] is None:
         raise FileNotFoundError("Could not find tokenizer.json; pass --tokenizer <path>.")
     tok = Tokenizer.from_file(str(info["tokenizer_path"]))
-    model = load_native_model(args.model, precision=args.precision, use_geoq4=args.geoq4)
+    model = load_native_model(model_path, precision=args.precision, use_geoq4=args.geoq4)
     if not args.no_route:
         model.enable_cartridge_router(tok, max_active=args.route_top_k, surge_threshold=args.surge_threshold)
     avail: dict[str, Path] = info["cartridges"]
@@ -112,6 +141,15 @@ def _cmd_native_generate(args: argparse.Namespace) -> None:
         model, tok, args.prompt, k_loops=args.k, max_tokens=args.max_tokens, temp=args.temp, adaptive_halt=ah_cfg,
     )
     dec = model.last_route_decision
+    if args.json:
+        print(json.dumps({
+            "text": text, "tokens": n, "tok_s": round(tps, 1),
+            "k_loops": args.k, "adaptive_mean_k": mean_k,
+            "mounted_cartridges": model.list_cartridges(),
+            "routed_cartridges": list(dec.active_names) if dec is not None else None,
+            "route_scores": dec.scores if dec is not None else None,
+        }, indent=2))
+        return
     r_info = f" | routed={list(dec.active_names)}" if dec is not None else ""
     k_info = f"adaptive(mean_k={mean_k})" if ah_cfg is not None else f"k={args.k} ({4 + len(model.core)*args.k}L)"
     print(f"[{k_info} | carts={model.list_cartridges()}{r_info} | {n} tok @ {tps:.1f} tok/s]\n{text}")
@@ -179,7 +217,9 @@ def _cmd_native_export_geoq4(args: argparse.Namespace) -> None:
 
 
 def _add_common_native_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--model", type=Path, required=True, help="Native bundle dir, GeoQ4 dir, or FP32 .safetensors.")
+    p.add_argument("--model", type=str, default="Loom-Core-150M-v1", help="Model alias (default: Loom-Core-150M-v1), bundle dir, GeoQ4 dir, or FP32 .safetensors.")
+    p.add_argument("--models-dir", type=Path, default=None, help="Optional LOOM_HOME directory (default: ~/.cache/loom).")
+    p.add_argument("--pull", action="store_true", help="Auto-download --model from Hugging Face Hub if not cached locally.")
     p.add_argument("--tokenizer", type=Path, default=None, help="Optional path to tokenizer.json (auto-discovered in bundle).")
     p.add_argument("--cart-dir", type=Path, default=None, help="Optional cartridge dir (auto-discovered in bundle).")
     p.add_argument("--precision", choices=("fp32", "bf16", "fp16"), default="fp32")
@@ -205,6 +245,7 @@ def add_native_subcommands(sub: Any) -> None:
     p_gen = nsub.add_parser("generate", help="One-shot pure-MLX generation with live k / adaptive-halt / cartridges")
     _add_common_native_args(p_gen)
     p_gen.add_argument("--prompt", type=str, required=True)
+    p_gen.add_argument("--json", action="store_true", help="Print machine-readable JSON output for agents/scripts.")
     p_gen.set_defaults(func=_cmd_native_generate)
 
     p_con = nsub.add_parser("console", help="Interactive pure-MLX console with /k, /adaptive, /mount")
@@ -212,7 +253,9 @@ def add_native_subcommands(sub: Any) -> None:
     p_con.set_defaults(func=_cmd_native_console)
 
     p_ins = nsub.add_parser("inspect", help="Inspect and SHA-256 verify a Loom native release bundle")
-    p_ins.add_argument("path", type=Path)
+    p_ins.add_argument("path", nargs="?", default="Loom-Core-150M-v1", help="Model alias (default: Loom-Core-150M-v1) or bundle path.")
+    p_ins.add_argument("--models-dir", type=Path, default=None)
+    p_ins.add_argument("--pull", action="store_true")
     p_ins.add_argument("--verify", action="store_true")
     p_ins.set_defaults(func=_cmd_native_inspect)
 

@@ -12,6 +12,57 @@ from typing import Any
 NATIVE_SCHEMA_VERSION = "1.0"
 DEFAULT_HF_NATIVE_REPO = "RogueWeights/Loom-Core-150M-v1"
 
+NATIVE_MODEL_ALIASES: dict[str, tuple[str, str]] = {
+    "loom-core-150m-v1": ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"),
+    "loom-core-150m": ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"),
+    "flagship-150m": ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"),
+    "flagship_150m": ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"),
+    "150m": ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"),
+}
+
+
+def resolve_native_model_spec(model_ref: str, *, hf_org: str = "RogueWeights") -> tuple[str, str]:
+    """Resolve a short alias (`Loom-Core-150M-v1`, `150m`) or HF repo ID into `(local_name, repo_id)`."""
+    raw = str(model_ref).strip()
+    key = raw.lower()
+    if key in NATIVE_MODEL_ALIASES:
+        local_name, default_repo = NATIVE_MODEL_ALIASES[key]
+        repo_name = default_repo.split("/", 1)[-1]
+        return local_name, f"{hf_org}/{repo_name}"
+    if "/" in raw:
+        return raw.rsplit("/", 1)[-1], raw
+    return raw, f"{hf_org}/{raw}"
+
+
+def default_native_model_dir(model_ref: str, *, loom_dir: Path | None = None, hf_org: str = "RogueWeights") -> Path:
+    """Return canonical `<LOOM_HOME>/native/<model_name>` cache path for a native model alias or repo."""
+    from loom.runtime.catalog import default_loom_dir
+
+    local_name, _ = resolve_native_model_spec(model_ref, hf_org=hf_org)
+    root = Path(loom_dir).expanduser() if loom_dir is not None else default_loom_dir()
+    return root / "native" / local_name
+
+
+def pull_native_model(
+    model_ref: str = "Loom-Core-150M-v1",
+    *,
+    loom_dir: Path | None = None,
+    hf_org: str = "RogueWeights",
+    geoq4_only: bool = False,
+    verify_sha: bool = True,
+) -> Path:
+    """Download a `loom_native` model bundle (e.g. `Loom-Core-150M-v1`) from HF Hub and verify SHA-256."""
+    from huggingface_hub import snapshot_download
+
+    _, repo_id = resolve_native_model_spec(model_ref, hf_org=hf_org)
+    dst = default_native_model_dir(model_ref, loom_dir=loom_dir, hf_org=hf_org)
+    dst.mkdir(parents=True, exist_ok=True)
+    ignore = ["weights_fp32.safetensors"] if geoq4_only else None
+    snapshot_download(repo_id=repo_id, local_dir=str(dst), ignore_patterns=ignore)
+    if verify_sha and (dst / "manifest.json").is_file():
+        validate_native_bundle(dst, verify_sha=True, ignore_missing=tuple(ignore or ()))
+    return dst
+
 
 def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
     h = hashlib.sha256()
@@ -135,7 +186,12 @@ def write_native_bundle_manifest(
     return manifest
 
 
-def validate_native_bundle(bundle_dir: Path, *, verify_sha: bool = True) -> dict[str, Any]:
+def validate_native_bundle(
+    bundle_dir: Path,
+    *,
+    verify_sha: bool = True,
+    ignore_missing: tuple[str, ...] = (),
+) -> dict[str, Any]:
     """Validate a `loom_native` release bundle's schema, required assets, and SHA-256 digests."""
     root = Path(bundle_dir)
     mpath = root / "manifest.json"
@@ -150,9 +206,12 @@ def validate_native_bundle(bundle_dir: Path, *, verify_sha: bool = True) -> dict
     if not isinstance(files, dict) or not files:
         raise ValueError("Manifest contains no files")
 
+    ignored = set(ignore_missing)
     for rel, info in files.items():
         fp = root / rel
         if not fp.is_file():
+            if rel in ignored:
+                continue
             raise FileNotFoundError(f"Missing bundle file: {rel}")
         actual_bytes = int(fp.stat().st_size)
         if actual_bytes != int(info["bytes"]):

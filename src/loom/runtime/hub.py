@@ -294,8 +294,32 @@ def ensure_ready(
 
 
 def _cmd_pull(args: argparse.Namespace) -> None:
+    import json
+
     root = args.models_dir or args.loom_dir
     verify = not args.no_verify
+    if args.model:
+        from loom.native.bundle import discover_native_cartridges, pull_native_model, resolve_native_model_spec
+
+        local_name, repo_id = resolve_native_model_spec(args.model, hf_org=args.hf_org)
+        dst = pull_native_model(
+            args.model, loom_dir=root, hf_org=args.hf_org, geoq4_only=args.geoq4, verify_sha=verify,
+        )
+        carts = sorted(discover_native_cartridges(dst / "cartridges").keys())
+        if args.json:
+            print(json.dumps({
+                "model": local_name, "repo_id": repo_id, "path": str(dst),
+                "geoq4_only": bool(args.geoq4), "sha256_verified": bool(verify), "cartridges": carts,
+            }, indent=2))
+            return
+        q_note = " (GeoQ4 100 MiB + cartridges)" if args.geoq4 else " (Full FP32 + GeoQ4 + cartridges)"
+        print(f"[OK] Native model {local_name}{q_note} verified at {dst}")
+        if carts:
+            print(f"[OK] Cartridges ({len(carts)}): {', '.join(carts)}")
+        flag = " --geoq4" if args.geoq4 else ""
+        print(f"Next: loom native console --model {local_name}{flag} --mount-all --adaptive-halt")
+        return
+
     if not args.skip_core:
         p = pull_core(variant=args.core_variant, loom_dir=root, hf_org=args.hf_org, verify_sha=verify)
         print(f"[OK] LoomCore verified at {p}")
@@ -318,8 +342,11 @@ def _cmd_pull(args: argparse.Namespace) -> None:
 
 def add_pull_subcommand(sub: Any) -> None:
     """Register `loom pull` on the unified CLI subparser."""
-    p = sub.add_parser("pull", help="Download LoomCore, .loomkey, and Q4 .loomcart packs from Hugging Face Hub")
+    p = sub.add_parser("pull", help="Download Loom-Core-150M-v1 (--model) or LoomCore/key/cartridge packs from HF Hub")
     p.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, scry, ai-research, stem-demos, blind, polyglot, chimera, comparators)")
+    p.add_argument("--model", type=str, default=None, help="Pull a standalone custom native model bundle (e.g. Loom-Core-150M-v1 or 150m)")
+    p.add_argument("--geoq4", action="store_true", help="With --model, download only the 100 MiB GeoQ4 weights + cartridges (skip 551 MiB FP32)")
+    p.add_argument("--json", action="store_true", help="Print machine-readable JSON output for agents/scripts")
     p.add_argument("--bundle", default="starter", choices=sorted(BUNDLES))
     p.add_argument("--host", default="olmo2_1b", choices=sorted(HOST_SPECS))
     p.add_argument("--core-variant", default="lite", choices=("lite",))

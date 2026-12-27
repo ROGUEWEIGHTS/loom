@@ -107,10 +107,18 @@ loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit \
   --manifest pharma_397b.json --out-dir pharma_397b.loomcart
 ```
 
-### Mode D — Run Native Looped `LoomVResLoopPlus` Core + Zero-FLOP Cartridges
+### Mode D — Pull & Run Our Custom Looped `Loom-Core-150M-v1` + 7 Zero-FLOP Cartridges
 ```bash
-loom native inspect /path/to/flagship_150m
-loom native console /path/to/flagship_150m --k 4
+# Humans: 2-command pull + interactive console (full FP32; add --geoq4 for 100 MiB edge)
+loom pull --model Loom-Core-150M-v1
+loom native console --mount-all --adaptive-halt
+
+# Agents / scripts: 1-command auto-pull + structured JSON output
+loom native generate --pull --mount-all --adaptive-halt --json \
+  --prompt "The Welsh word for river is"
+
+# Verify bundle SHA-256 & inspect multi-cartridge stackability
+loom native inspect Loom-Core-150M-v1 --verify
 loom compat --stack /path/to/cart_a.loomcart /path/to/cart_b.loomcart
 ```
 

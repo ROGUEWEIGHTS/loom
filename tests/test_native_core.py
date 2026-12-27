@@ -11,15 +11,20 @@ from pathlib import Path
 
 import numpy as np
 
+from unittest.mock import patch
+
 from loom.cli import build_parser
 from loom.native import (
     AdaptiveHaltConfig,
     CartridgeEnergyBaseline,
     NativeCartridgeRouter,
     check_single_token_halt,
+    default_native_model_dir,
     discover_native_cartridges,
     fit_energy_baseline,
+    pull_native_model,
     resolve_native_bundle,
+    resolve_native_model_spec,
     score_energy_surge,
     select_active_cartridges,
     validate_native_bundle,
@@ -96,11 +101,55 @@ class TestNativeCorePureCPU(unittest.TestCase):
                 validate_native_bundle(root, verify_sha=True)
 
         ap = build_parser()
-        ns = ap.parse_args(["native", "generate", "--model", "bundle_dir", "--prompt", "Hello", "--adaptive-halt", "--mount-all"])
+        ns = ap.parse_args(["native", "generate", "--pull", "--json", "--prompt", "Hello", "--adaptive-halt", "--mount-all"])
         self.assertEqual(ns.native_cmd, "generate")
+        self.assertEqual(ns.model, "Loom-Core-150M-v1")
+        self.assertTrue(ns.pull)
+        self.assertTrue(ns.json)
         self.assertTrue(ns.adaptive_halt)
         self.assertTrue(ns.mount_all)
         self.assertAlmostEqual(ns.surge_threshold, 0.25)
+
+        ns_pull = ap.parse_args(["pull", "--model", "Loom-Core-150M-v1", "--geoq4", "--json"])
+        self.assertEqual(ns_pull.model, "Loom-Core-150M-v1")
+        self.assertTrue(ns_pull.geoq4)
+        self.assertTrue(ns_pull.json)
+
+    def test_pull_native_model_aliases_and_geoq4_sha_verification(self) -> None:
+        self.assertEqual(resolve_native_model_spec("Loom-Core-150M-v1"), ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"))
+        self.assertEqual(resolve_native_model_spec("150m"), ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"))
+        self.assertEqual(resolve_native_model_spec("CustomOrg/My-Loop-150M"), ("My-Loop-150M", "CustomOrg/My-Loop-150M"))
+
+        with tempfile.TemporaryDirectory() as td:
+            loom_home = Path(td)
+            seen_calls: list[dict] = []
+
+            def _fake_snapshot(repo_id: str, local_dir: str, ignore_patterns=None):
+                seen_calls.append({"repo_id": repo_id, "ignore": ignore_patterns})
+                dst = Path(local_dir)
+                (dst / "geoq4").mkdir(parents=True, exist_ok=True)
+                (dst / "cartridges").mkdir(parents=True, exist_ok=True)
+                (dst / "geoq4" / "weights_geoq4.safetensors").write_bytes(b"q4-bytes")
+                (dst / "geoq4" / "config_geoq4.json").write_text("{}", encoding="utf-8")
+                (dst / "tokenizer.json").write_text("{}", encoding="utf-8")
+                (dst / "cartridges" / "cart_tarot_wf2_folded.safetensors").write_bytes(b"cart-bytes")
+                if not ignore_patterns or "weights_fp32.safetensors" not in ignore_patterns:
+                    (dst / "weights_fp32.safetensors").write_bytes(b"fp32-bytes")
+                # Build manifest as if full bundle existed remotely, then drop fp32 if ignored
+                if ignore_patterns and "weights_fp32.safetensors" in ignore_patterns:
+                    (dst / "weights_fp32.safetensors").write_bytes(b"fp32-bytes")
+                    write_native_bundle_manifest(dst, model_id=repo_id, arch_config={"d_model": 1024})
+                    (dst / "weights_fp32.safetensors").unlink()
+                else:
+                    write_native_bundle_manifest(dst, model_id=repo_id, arch_config={"d_model": 1024})
+
+            with patch("huggingface_hub.snapshot_download", side_effect=_fake_snapshot):
+                dst_q4 = pull_native_model("150m", loom_dir=loom_home, geoq4_only=True, verify_sha=True)
+                self.assertEqual(dst_q4, default_native_model_dir("Loom-Core-150M-v1", loom_dir=loom_home))
+                self.assertEqual(seen_calls[-1]["repo_id"], "RogueWeights/Loom-Core-150M-v1")
+                self.assertEqual(seen_calls[-1]["ignore"], ["weights_fp32.safetensors"])
+                self.assertFalse((dst_q4 / "weights_fp32.safetensors").exists())
+                self.assertTrue((dst_q4 / "geoq4" / "weights_geoq4.safetensors").is_file())
 
 
 if __name__ == "__main__":
