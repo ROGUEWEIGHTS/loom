@@ -1,0 +1,193 @@
+# Depends on: __future__, typing, numpy, mlx.core, loom.native.{adaptive_halt,router}.
+# Provides: Pure-MLX runtime hooks connecting `LoomVResLoopMLX` to `NativeCartridgeRouter` (`calibrate_router_mlx`, `route_loop0_mlx`) and `canonical_loop_height` early halting (`run_adaptive_core_loop_mlx`) while keeping `router.py` and `adaptive_halt.py` strictly pure-CPU.
+"""MLX runtime hooks for native cartridge routing and canonical-loop-height adaptive halting."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+import mlx.core as mx
+import numpy as np
+
+from loom.native.adaptive_halt import AdaptiveHaltConfig, AdaptiveHaltTrace, check_single_token_halt, vectorized_halt_step
+from loom.native.router import NativeCartridgeRouter, NativeRouteDecision
+
+
+def capture_neutral_hc0_mlx(host: Any, tok: Any, probes: tuple[str, ...]) -> list[mx.array]:
+    hcs: list[mx.array] = []
+    for text in probes:
+        enc = tok.encode(text)
+        ids = list(enc.ids) if hasattr(enc, "ids") else list(enc)
+        x = host.embed(mx.array([ids], dtype=mx.int32))
+        v0 = None
+        for layer in host.prelude:
+            x, v0, _ = layer(x, host._cos, host._sin, 0, v0, None)
+        h = x
+        for layer in host.core:
+            h, v0, _ = layer(h, host._cos, host._sin, 0, v0, None)
+        hc = host.cart_norm(h)
+        mx.eval(hc)
+        hcs.append(hc)
+    return hcs
+
+
+def calibrate_router_mlx(
+    router: NativeCartridgeRouter,
+    host: Any,
+    tok: Any | None,
+    neutral_hc0_cache: list[mx.array] | None,
+) -> list[mx.array] | None:
+    """Calibrate neutral-coset baselines for any mounted native cartridge not yet profiled."""
+    if tok is None:
+        return neutral_hc0_cache
+    missing = [n for n in host._cartridges if n not in router.baselines]
+    if not missing:
+        return neutral_hc0_cache
+    hcs = neutral_hc0_cache if neutral_hc0_cache is not None else capture_neutral_hc0_mlx(host, tok, router.probes)
+    for name in missing:
+        cart = host._cartridges[name]
+        seqs: list[np.ndarray] = []
+        for hc in hcs:
+            c0, c2 = cart(hc)
+            y = 0.5 * (c0 + c2)
+            en = mx.sqrt(mx.sum(y * y, axis=-1) + 1e-12)[0]
+            mx.eval(en)
+            seqs.append(np.asarray(en, dtype=np.float32))
+        router.set_baseline(name, seqs)
+    return hcs
+
+
+def route_loop0_mlx(
+    router: NativeCartridgeRouter,
+    hc: mx.array,
+    cartridges: Mapping[str, Any],
+) -> tuple[NativeRouteDecision, dict[str, mx.array]]:
+    """Evaluate loop-0 cartridge writes once, route via Weber-Fechner 3D energy surge, and return `(decision, ys)`."""
+    ys: dict[str, mx.array] = {}
+    en_mx: dict[str, mx.array] = {}
+    for cname, cart in cartridges.items():
+        c0, c2 = cart(hc)
+        y = 0.5 * (c0 + c2)
+        ys[cname] = y
+        en_mx[cname] = mx.sqrt(mx.sum(y * y, axis=-1) + 1e-12)[0]
+    mx.eval(*en_mx.values())
+    dec = router.route_from_energies({n: np.asarray(v, dtype=np.float32) for n, v in en_mx.items()})
+    return dec, ys
+
+
+def _carry_halted_kv(cache: Any, li_src: int, k_max: int, n_new: int) -> None:
+    if cache is None:
+        return
+    n_core = len(cache.core[0])
+    for li_dst in range(li_src + 1, min(k_max, len(cache.core))):
+        for ci in range(n_core):
+            src_kv = cache.core[li_src][ci]
+            if src_kv is None:
+                continue
+            k_new = src_kv[0][:, :, -n_new:, :]
+            v_new = src_kv[1][:, :, -n_new:, :]
+            dst_kv = cache.core[li_dst][ci]
+            if dst_kv is None:
+                cache.core[li_dst][ci] = (k_new, v_new)
+            else:
+                cache.core[li_dst][ci] = (
+                    mx.concatenate([dst_kv[0], k_new], axis=2),
+                    mx.concatenate([dst_kv[1], v_new], axis=2),
+                )
+
+
+def run_adaptive_core_loop_mlx(
+    model: Any,
+    x: mx.array,
+    x_pre: mx.array,
+    v0: mx.array | None,
+    offset: int,
+    cache: Any,
+    active_carts: list[Any],
+    use_router: bool,
+    cfg: AdaptiveHaltConfig,
+) -> tuple[mx.array, mx.array | None, AdaptiveHaltTrace]:
+    """Run LoomVResLoopMLX core with per-token canonical_loop_height early halting."""
+    b, t_q, d_model = int(x.shape[0]), int(x.shape[1]), int(x.shape[2])
+    n_tok = b * t_q
+    k_max = cfg.k_max if cache is None else min(cfg.k_max, len(cache.core))
+    k_min = min(cfg.k_min, k_max)
+
+    traj_mx: list[mx.array] = [x]
+    traj_hist: list[np.ndarray] = []
+    halted = np.zeros(n_tok, dtype=bool)
+    halt_loops = np.full(n_tok, k_max, dtype=np.int32)
+    halt_rel = np.ones(n_tok, dtype=np.float64)
+    halt_gamma = np.ones(n_tok, dtype=np.float64)
+
+    for li in range(k_max):
+        h = x + model.prelude_mix * (x_pre - x)
+        for ci, layer in enumerate(model.core):
+            kv_st = None if cache is None else cache.core[li][ci]
+            h, v0, new_kv = layer(h, model._cos, model._sin, offset, v0, kv_st)
+            if cache is not None:
+                cache.core[li][ci] = new_kv
+        if use_router and offset == 0 and li == 0:
+            dec, ys = route_loop0_mlx(model._cart_router, model.cart_norm(h), model._cartridges)
+            model._routed_names = dec.active_names
+            active_carts = [model._cartridges[n] for n in dec.active_names if n in model._cartridges]
+            for cname in dec.active_names:
+                h = h + ys[cname]
+        elif active_carts:
+            hc = model.cart_norm(h)
+            for cart in active_carts:
+                c0, c2 = cart(hc)
+                h = h + 0.5 * (c0 + c2)
+        x_next = model.gate(x, h - x)
+
+        if np.any(halted):
+            x = mx.where(mx.array(halted.reshape(b, t_q, 1)), x, x_next)
+        else:
+            x = x_next
+
+        if li + 1 < k_min:
+            traj_mx.append(x)
+            continue
+
+        if traj_mx:
+            traj_mx.append(x)
+            mx.eval(*traj_mx)
+            for st in traj_mx:
+                traj_hist.append(np.asarray(st, dtype=np.float32).reshape(n_tok, d_model))
+            traj_mx.clear()
+        else:
+            mx.eval(x)
+            traj_hist.append(np.asarray(x, dtype=np.float32).reshape(n_tok, d_model))
+
+        stacked = np.stack(traj_hist, axis=0)
+        if n_tok == 1:
+            sh, r_now, g_now = check_single_token_halt(stacked[:, 0, :], cfg)
+            newly = np.array([sh and not halted[0]], dtype=bool)
+            rel_arr, gam_arr = np.array([r_now], dtype=np.float64), np.array([g_now], dtype=np.float64)
+        else:
+            sh_arr, rel_arr, gam_arr = vectorized_halt_step(stacked, cfg)
+            newly = sh_arr & (~halted)
+
+        if np.any(newly):
+            halted[newly] = True
+            halt_loops[newly] = li + 1
+            halt_rel[newly] = rel_arr[newly]
+            halt_gamma[newly] = gam_arr[newly]
+        still = ~halted
+        if np.any(still):
+            halt_rel[still] = rel_arr[still]
+            halt_gamma[still] = gam_arr[still]
+
+        if bool(np.all(halted)):
+            _carry_halted_kv(cache, li, k_max, t_q)
+            break
+
+    trace = AdaptiveHaltTrace(
+        mean_loops=round(float(np.mean(halt_loops)), 4),
+        min_loops=int(np.min(halt_loops)),
+        max_loops=int(np.max(halt_loops)),
+        per_token_loops=tuple(int(v) for v in halt_loops),
+        per_token_rel_dist=tuple(round(float(v), 5) for v in halt_rel),
+        per_token_gamma=tuple(round(float(v), 5) for v in halt_gamma),
+    )
+    return x, v0, trace

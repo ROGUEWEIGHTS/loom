@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rogueweights-loom"
-version = "0.5.0"
-description = "Zero-data 3D MoE weight-geometry cartography, standalone LoomCore OS, HTTP-range frontier streaming, Round-Trip Co-Processor, and OpenAI-compatible hot-swappable Knowledge Cartridges."
+version = "0.6.0"
+description = "Zero-data 3D MoE weight-geometry cartography, Wavefront v2 BF16 extraction, standalone LoomCore OS, custom looped Loom-Core-150M runtime, and hot-swappable Knowledge Cartridges."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 authors = [{ name = "RogueWeights", email = "ROGUEWEIGHTS@tutamail.com" }]
@@ -33,6 +33,7 @@ mlx = [
     "mlx>=0.26",
     "mlx-lm>=0.26",
     "transformers>=4.53",
+    "tokenizers>=0.19",
     "tiktoken>=0.7",
 ]
 dev = [

@@ -95,6 +95,9 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "runtime/nvme_store.py",
             "runtime/server_protocol.py",
             "runtime/chat_client.py",
+            "native/bundle.py",
+            "native/router.py",
+            "native/adaptive_halt.py",
         )
         gpu_mods = {"mlx", "mlx_lm", "torch"}
         for rel in pure_cpu_rel:

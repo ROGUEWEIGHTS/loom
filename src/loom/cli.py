@@ -368,6 +368,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verify-sha", action="store_true")
     p.set_defaults(func=_cmd_console)
 
+    from loom.native.cli import add_native_subcommands
     from loom.pack.fast_pack import add_v03_pack_subcommands
     from loom.pack.remote_stream import add_remote_stream_subcommands
     from loom.runtime.compat import add_compat_subcommand
@@ -379,6 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_remote_stream_subcommands(sub)
     add_serve_subcommands(sub)
     add_compat_subcommand(sub)
+    add_native_subcommands(sub)
     return ap
 
 

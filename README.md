@@ -2,7 +2,7 @@
 
 **Zero-data 3D weight-geometry MoE cartography, standalone `2.8–5.5 GB` `LoomCore` Reasoning OS, Round-Trip Specialist Co-Processor, and OpenAI-compatible hot-swappable `.loomcart/` Knowledge Cartridges.**
 
-[![Release](https://img.shields.io/badge/Release-v0.5.0-10b981.svg)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.6.0-10b981.svg)](pyproject.toml)
 [![CI](https://github.com/rogueweights/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/rogueweights/loom/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
@@ -13,7 +13,21 @@
 
 ---
 
-## What's New in `v0.5.0`
+## What's New in `v0.6.0`
+
+- **Our First Custom From-Scratch Looped Core OS (`Loom-Core-150M-v1` / `loom native`):** Built a `144.33M`-parameter **Contractive Looped Reasoning Core (`LoomVResLoopPlus`: `2L + 3L×k + 2L`)** from the exact laws we reverse-engineered out of frontier MoEs (`9.44` val PPL on `3B` tok, **`100 / 98.4 / 90.6%`** unseen `1–3`-hop, **`48.4%`** zero-shot `4`-hop, **`100%`** `3×` long verbatim copy flat from `k=2` (`10L`) through `k=16` (`52L`), **`41.2×`** emergent `V0` Split-RAM, `0/112` dead heads in `scry --loop`). Ships with **7 full-FP32 `12.6 MB` zero-FLOP Knowledge Cartridges** (`4` held-out AI-Researcher + `3` Wavefront v2 BF16 distilled: `tarot_wf2`, `welsh_wf2`, `finnish_wf2`, `Regulator = 0.99062`), inline **Weber–Fechner 3D SwiGLU cartridge routing** (**`24/24` (`100%`)** exact routing, **`0.00000` neutral English KL**, **`162.3 tok/s`**), and **`canonical_loop_height` per-token adaptive early halting** (`--adaptive-halt`, `3.49` mean loops):
+  ```bash
+  loom native inspect ./Loom-Core-150M-v1 --verify
+  loom native generate --model ./Loom-Core-150M-v1 --mount-all --adaptive-halt \
+    --prompt "The Welsh word for river is"
+  loom native console --model ./Loom-Core-150M-v1 --mount-all --adaptive-halt
+  ```
+- **Wavefront `v2` Full-BF16 Extraction & Symmetric `shrinkage_renorm(0.15)`:** Combining full-BF16 `os.pread` + `k=1,330` BF16 Base-Glue + unsupervised `Simplex^2` token weighting + zero-overlap Base-Glue exclusion + symmetric `shrinkage_renorm` pushed Welsh extraction to **`17/20` (`85%`, matching the `100%` dynamic oracle ceiling)**, lifted Paper #2 `N=80` (Swahili+Finnish) to **`45/80` (`24:0`, `p=1.2e-7`, `+8.7 pp` over full-35B `prompt_rms`)**, hit **`18/18` (`100%`)** live BF16 auto-routing, and drove **`19:0` native / `8:0` zero-key Co-Processor wins** on `N=36` `Qwen3.5-397B` STEM cartridges (`0 GB` full download via HTTP Range streaming).
+- **Cohomological, Regulator, Selmer/Laplace & `Neural-Sha` Rescue (`83` Pure-CPU Tests):** Added Hodge $H^1$ hole-filling (`--sparse-graph`), lossless BF16 **Isogeny Bridge** delta compression (`41–60%` disk cut), `loom compat --stack`, Selmer/Laplace dark-layer maps (`66%` I/O cut, `+15 pp` Welsh), and live `Neural-Sha` dark-layer NVMe `os.pread` rescue.
+
+---
+
+## Previous Release Highlights (`v0.5.0`)
 
 - **Zero-Full-Download Hugging Face HTTP-Range Streaming (`loom remote-{inspect,extract-core,pack-cart}`):** Stream-extract standalone `LoomCore` backbones and sparse `.loomcart/` cartridges directly from 200 GB–512 GB+ Hugging Face safetensors repos at **`55–81.6 MB/s`** in **`< 256 MB` RAM** using pure-CPU stdlib TLS keep-alive + CDN redirect caching + macro-batched HTTP Range reads. Streamed **`DeepSeek-V4.1-Flash`** (`511.91 GB → 12.32 GB` OS in `151.2s`, `41.54×`) and 3 frontier **`Qwen3.5-397B`** `r3d_raw` technical cartridges (`22.1–22.8×` held-out `kept_mass`, `16/18` native NLL wins, live zero-key `4B+397B` `CYP2C9 → VKORC1` flip).
 - **8 Extracted MoE Donors Across 7 Labs (`26B → 512B`) + 22× Faster `loom scan-atlas`:** Added standalone `DeepSeekV41LoomRuntime` (`strict=True` MXFP8 core + MXFP4 `gather_qmm`, proving 3rd-lab rotating 4-stream `mHC` Split-RAM) and `Qwen3MoeLoomRuntime` (`SU-01` `32.5 GB → 1.64 GB`, `19.8×`, `6,144E` scanned in `40.7s` via batched GPU subspace SVD with record blind modularity **`Q = 0.7704`**), auto-dispatched in `loom serve` via `LiveNativeCoreBackend`.

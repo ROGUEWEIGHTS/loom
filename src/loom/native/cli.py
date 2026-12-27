@@ -1,0 +1,224 @@
+# Depends on: __future__, argparse, json, pathlib, time, typing, loom.native.{adaptive_halt,bundle} (lazy mlx.core/tokenizers/vresloop on MLX commands).
+# Provides: `loom native {generate, console, inspect, export-geoq4}` CLI subcommands running our custom looped `LoomVResLoopPlus` (`Loom-Core-150M`) in pure MLX with live `/k`, zero-FLOP cartridge hot-swap, Weber-Fechner inline routing, and `canonical_loop_height` adaptive halting.
+"""CLI subcommands (`loom native ...`) for custom looped LoomVResLoopPlus models."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from loom.native.adaptive_halt import AdaptiveHaltConfig
+from loom.native.bundle import resolve_native_bundle, validate_native_bundle
+
+
+def generate_stream_native(
+    model: Any,
+    tok: Any,
+    prompt: str,
+    *,
+    k_loops: int = 4,
+    max_tokens: int = 128,
+    temp: float = 0.0,
+    adaptive_halt: AdaptiveHaltConfig | None = None,
+) -> tuple[str, float, int, float | None]:
+    """Stream tokens incrementally via VResLoopKVCacheMLX at arbitrary loop depth k or adaptive halt."""
+    import mlx.core as mx
+    from loom.native.vresloop import VResLoopKVCacheMLX
+
+    eos_id = int(tok.token_to_id("<eos>"))
+    ids = tok.encode(prompt).ids
+    if not ids:
+        return "", 0.0, 0, None
+    k_cache = adaptive_halt.k_max if adaptive_halt is not None else k_loops
+    cache = VResLoopKVCacheMLX(n_core=len(model.core), k_loops=k_cache)
+    t0 = time.perf_counter()
+    logits = model(mx.array([ids], dtype=mx.int32), k_loops=k_loops, cache=cache, adaptive_halt=adaptive_halt)
+    mx.eval(logits)
+    loops_hist: list[float] = []
+    if model.last_halt_trace is not None:
+        loops_hist.append(float(model.last_halt_trace.mean_loops))
+    out_ids: list[int] = []
+    for _ in range(max_tokens):
+        last = logits[0, -1, :].astype(mx.float32)
+        nxt = int(mx.argmax(last).item()) if temp <= 1e-4 else int(mx.random.categorical(last / temp).item())
+        if nxt == eos_id:
+            break
+        out_ids.append(nxt)
+        logits = model(mx.array([[nxt]], dtype=mx.int32), k_loops=k_loops, cache=cache, adaptive_halt=adaptive_halt)
+        mx.eval(logits)
+        if model.last_halt_trace is not None:
+            loops_hist.append(float(model.last_halt_trace.mean_loops))
+    dt = max(1e-6, time.perf_counter() - t0)
+    mean_k = round(sum(loops_hist) / len(loops_hist), 3) if loops_hist else None
+    return tok.decode(out_ids), len(out_ids) / dt, len(out_ids), mean_k
+
+
+def _cmd_native_inspect(args: argparse.Namespace) -> None:
+    p = Path(args.path).expanduser()
+    if (p / "manifest.json").is_file():
+        m = validate_native_bundle(p, verify_sha=args.verify)
+        total_mb = round(sum(int(v["bytes"]) for v in m["files"].values()) / 1e6, 2)
+        out = {
+            "model_id": m.get("model_id"),
+            "architecture": m.get("architecture"),
+            "schema_version": m.get("schema_version"),
+            "cartridges": m.get("cartridges", []),
+            "total_mb": total_mb,
+            "n_files": len(m["files"]),
+            "sha256_verified": bool(args.verify),
+            "metrics": m.get("metrics", {}),
+        }
+        print(json.dumps(out, indent=2))
+        return
+    info = resolve_native_bundle(p)
+    print(json.dumps({
+        "weights_path": str(info["weights_path"]),
+        "is_geoq4": info["is_geoq4"],
+        "tokenizer_path": str(info["tokenizer_path"]) if info["tokenizer_path"] else None,
+        "cartridges": sorted(info["cartridges"].keys()),
+    }, indent=2))
+
+
+def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[str, Path]]:
+    from tokenizers import Tokenizer
+    from loom.native.vresloop import load_native_model
+
+    info = resolve_native_bundle(
+        args.model, tokenizer_path=args.tokenizer, cart_dir=args.cart_dir, use_geoq4=args.geoq4,
+    )
+    if info["tokenizer_path"] is None:
+        raise FileNotFoundError("Could not find tokenizer.json; pass --tokenizer <path>.")
+    tok = Tokenizer.from_file(str(info["tokenizer_path"]))
+    model = load_native_model(args.model, precision=args.precision, use_geoq4=args.geoq4)
+    if not args.no_route:
+        model.enable_cartridge_router(tok, max_active=args.route_top_k, surge_threshold=args.surge_threshold)
+    avail: dict[str, Path] = info["cartridges"]
+    to_mount = sorted(avail.keys()) if args.mount_all else list(args.mount)
+    for nm in to_mount:
+        if nm in avail:
+            model.mount_cartridge(nm, avail[nm])
+        else:
+            print(f"[warn] cartridge '{nm}' not found (available: {sorted(avail)})")
+    return model, tok, avail
+
+
+def _cmd_native_generate(args: argparse.Namespace) -> None:
+    model, tok, _ = _load_runtime_and_carts(args)
+    ah_cfg = AdaptiveHaltConfig(k_min=args.k_min, k_max=args.k_max, halt_rel_tol=args.halt_tol) if args.adaptive_halt else None
+    text, tps, n, mean_k = generate_stream_native(
+        model, tok, args.prompt, k_loops=args.k, max_tokens=args.max_tokens, temp=args.temp, adaptive_halt=ah_cfg,
+    )
+    dec = model.last_route_decision
+    r_info = f" | routed={list(dec.active_names)}" if dec is not None else ""
+    k_info = f"adaptive(mean_k={mean_k})" if ah_cfg is not None else f"k={args.k} ({4 + len(model.core)*args.k}L)"
+    print(f"[{k_info} | carts={model.list_cartridges()}{r_info} | {n} tok @ {tps:.1f} tok/s]\n{text}")
+
+
+def _cmd_native_console(args: argparse.Namespace) -> None:
+    model, tok, avail = _load_runtime_and_carts(args)
+    k_cur, temp_cur, max_cur = args.k, args.temp, args.max_tokens
+    ah_cfg = AdaptiveHaltConfig(k_min=args.k_min, k_max=args.k_max, halt_rel_tol=args.halt_tol) if args.adaptive_halt else None
+    print(f"Loom Native Console | k={k_cur} ({4 + len(model.core)*k_cur}L) | adaptive={ah_cfg is not None} | available carts: {sorted(avail)}")
+    print("Commands: /k <int> | /adaptive on|off | /mount <name> | /unmount <name> | /carts | /temp <f> | /max <int> | /quit")
+    while True:
+        try:
+            line = input(f"\n[k={k_cur} carts={model.list_cartridges()}]> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not line:
+            continue
+        if line in ("/quit", "/exit"):
+            break
+        if line.startswith("/k "):
+            k_cur = max(1, min(32, int(line.split()[1])))
+            print(f"Set k={k_cur} (effective depth = {4 + len(model.core)*k_cur}L)")
+            continue
+        if line.startswith("/adaptive "):
+            on = line.split()[1].lower() in ("on", "1", "true")
+            ah_cfg = AdaptiveHaltConfig(k_min=args.k_min, k_max=args.k_max, halt_rel_tol=args.halt_tol) if on else None
+            print(f"Adaptive halting: {'ON' if ah_cfg else 'OFF'}")
+            continue
+        if line == "/carts":
+            print(f"Mounted: {model.list_cartridges()} | Available: {sorted(avail)}")
+            continue
+        if line.startswith("/mount "):
+            nm = line.split()[1]
+            if nm in avail:
+                model.mount_cartridge(nm, avail[nm])
+                print(f"Mounted +{nm} (zero-FLOP folded)")
+            else:
+                print(f"Unknown cartridge '{nm}'. Available: {sorted(avail)}")
+            continue
+        if line.startswith("/unmount "):
+            print(f"Unmounted: {model.unmount_cartridge(line.split()[1])}")
+            continue
+        if line.startswith("/temp "):
+            temp_cur = max(0.0, float(line.split()[1]))
+            continue
+        if line.startswith("/max "):
+            max_cur = max(8, int(line.split()[1]))
+            continue
+        text, tps, n, mean_k = generate_stream_native(
+            model, tok, line, k_loops=k_cur, max_tokens=max_cur, temp=temp_cur, adaptive_halt=ah_cfg,
+        )
+        dec = model.last_route_decision
+        r_info = f" | routed={list(dec.active_names)}" if dec is not None else ""
+        k_info = f"adaptive(mean_k={mean_k})" if ah_cfg is not None else f"k={k_cur} ({4 + len(model.core)*k_cur}L)"
+        print(f"{text}\n[{n} tok @ {tps:.1f} tok/s | {k_info}{r_info}]")
+
+
+def _cmd_native_export_geoq4(args: argparse.Namespace) -> None:
+    from loom.native.vresloop import export_geoq4, load_native_model
+
+    model = load_native_model(args.model, precision="fp32", use_geoq4=False)
+    meta = export_geoq4(model, args.out_dir, group_size=args.group_size, bits=args.bits)
+    print(json.dumps(meta, indent=2))
+
+
+def _add_common_native_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--model", type=Path, required=True, help="Native bundle dir, GeoQ4 dir, or FP32 .safetensors.")
+    p.add_argument("--tokenizer", type=Path, default=None, help="Optional path to tokenizer.json (auto-discovered in bundle).")
+    p.add_argument("--cart-dir", type=Path, default=None, help="Optional cartridge dir (auto-discovered in bundle).")
+    p.add_argument("--precision", choices=("fp32", "bf16", "fp16"), default="fp32")
+    p.add_argument("--geoq4", action="store_true", help="Prefer GeoQ4 (100 MiB) weights when loading a bundle dir.")
+    p.add_argument("--k", type=int, default=4, help="Core loop depth k (effective depth = 4 + 3*k).")
+    p.add_argument("--adaptive-halt", action="store_true", help="Enable canonical_loop_height per-token early halting.")
+    p.add_argument("--k-min", type=int, default=2)
+    p.add_argument("--k-max", type=int, default=8)
+    p.add_argument("--halt-tol", type=float, default=0.06)
+    p.add_argument("--mount", nargs="*", default=[], help="Named cartridges to mount on startup.")
+    p.add_argument("--mount-all", action="store_true", help="Mount all discovered cartridges in the bundle.")
+    p.add_argument("--route-top-k", type=int, default=1, help="Max active routed cartridges per prompt.")
+    p.add_argument("--surge-threshold", type=float, default=0.25, help="Weber-Fechner 3D write-energy surge threshold.")
+    p.add_argument("--no-route", action="store_true", help="Disable inline cartridge routing.")
+    p.add_argument("--temp", type=float, default=0.0)
+    p.add_argument("--max-tokens", type=int, default=128)
+
+
+def add_native_subcommands(sub: Any) -> None:
+    p_nat = sub.add_parser("native", help="Run & inspect custom looped LoomVResLoopPlus models (Loom-Core-150M)")
+    nsub = p_nat.add_subparsers(dest="native_cmd", required=True)
+
+    p_gen = nsub.add_parser("generate", help="One-shot pure-MLX generation with live k / adaptive-halt / cartridges")
+    _add_common_native_args(p_gen)
+    p_gen.add_argument("--prompt", type=str, required=True)
+    p_gen.set_defaults(func=_cmd_native_generate)
+
+    p_con = nsub.add_parser("console", help="Interactive pure-MLX console with /k, /adaptive, /mount")
+    _add_common_native_args(p_con)
+    p_con.set_defaults(func=_cmd_native_console)
+
+    p_ins = nsub.add_parser("inspect", help="Inspect and SHA-256 verify a Loom native release bundle")
+    p_ins.add_argument("path", type=Path)
+    p_ins.add_argument("--verify", action="store_true")
+    p_ins.set_defaults(func=_cmd_native_inspect)
+
+    p_q4 = nsub.add_parser("export-geoq4", help="Export FP32 LoomVResLoopPlus checkpoint to 100 MiB GeoQ4")
+    p_q4.add_argument("--model", type=Path, required=True)
+    p_q4.add_argument("--out-dir", type=Path, required=True)
+    p_q4.add_argument("--bits", type=int, default=4)
+    p_q4.add_argument("--group-size", type=int, default=64)
+    p_q4.set_defaults(func=_cmd_native_export_geoq4)
