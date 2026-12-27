@@ -122,6 +122,17 @@ class TestSheafCohomology(unittest.TestCase):
         self.assertEqual(top["bridge_expert_map"][0], [0, 1])
         self.assertEqual(top["duplicate_slots_saved"], 4)
 
+        # Regression: 3 cartridges on partially overlapping layer subsets must still yield strictly PSD Gram matrix
+        maps_disjoint_layers = {
+            "a": {0: [0], 1: [0]},
+            "b": {0: [0]},
+            "c": {1: [0]},
+        }
+        reg_psd = cartridge_regulator_matrix(maps_disjoint_layers, {0: u, 1: u}, {0: s, 1: s}, rank_per_expert=2)
+        self.assertGreaterEqual(float(np.min(reg_psd["eigenvalues"])), -1e-12)
+        self.assertAlmostEqual(float(reg_psd["gram_matrix"][0, 1]), 1.0 / np.sqrt(2.0), places=6)
+        self.assertAlmostEqual(float(reg_psd["gram_matrix"][1, 2]), 0.0, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

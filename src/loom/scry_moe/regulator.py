@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from loom.scry_moe.cartridge_algebra import _cart_layer_factor, gram_operator_pair_metrics
+from loom.scry_moe.cartridge_algebra import _cart_layer_factor
 
 
 def cartridge_regulator_matrix(
@@ -22,12 +22,15 @@ def cartridge_regulator_matrix(
     max_rank: int = 48,
     ridge: float = 1e-6,
 ) -> dict[str, Any]:
-    """Compute the m x m zero-data Cartridge Regulator Gram matrix G_ij = mean_l Tr(G_i G_j).
+    """Compute the m x m zero-data PSD Cartridge Regulator Gram matrix over direct-sum layer space.
 
-    - `regulator_logdet = log det(G + ridge I)` measures m-way global independence (`0.0` = fully
-      orthogonal stack; strongly negative = higher-order multi-cartridge redundancy/collision).
-    - `stackability_index = exp(logdet / m)` in `(0, 1]` is a scale-free per-cartridge independence score.
+    For each cartridge `i`, embeds its per-layer factors `F_{i,l}` into the common direct-sum Hilbert
+    space `v_i = (+) _l vec(F_{i,l} F_{i,l}^T)` (zero block on absent layers), normalizes `x_i = v_i / ||v_i||_2`,
+    and forms `G = X^T X` via exact Frobenius inner products `K_ij = sum_l ||F_{i,l}^T F_{j,l}||_F^2`,
+    guaranteed positive semidefinite for any layer subsets.
     """
+    if float(ridge) <= 0.0:
+        raise ValueError(f"ridge must be > 0, got {ridge}")
     names = sorted(cart_expert_maps.keys())
     m = len(names)
     layers = sorted(int(l) for l in atlas_u_out.keys())
@@ -42,29 +45,50 @@ def cartridge_regulator_matrix(
                 atlas_u_out[l], atlas_s_out[l], eids, rank_per_expert=rank_per_expert, max_rank=max_rank
             )
 
-    gram = np.eye(m, dtype=np.float64)
+    k_mat = np.zeros((m, m), dtype=np.float64)
+    for l in layers:
+        fl = [factors[(n, l)] for n in names]
+        for i in range(m):
+            fi = fl[i]
+            if fi.shape[1] == 0:
+                continue
+            for j in range(i, m):
+                fj = fl[j]
+                if fj.shape[1] == 0:
+                    continue
+                cross = fi.T @ fj
+                val = float(np.sum(cross * cross))
+                k_mat[i, j] += val
+                if i != j:
+                    k_mat[j, i] += val
+
+    diag = np.diag(k_mat)
+    norms = np.sqrt(np.maximum(diag, 0.0))
+    gram = np.zeros((m, m), dtype=np.float64)
     for i in range(m):
+        if norms[i] <= 0.0:
+            continue
+        gram[i, i] = 1.0
         for j in range(i + 1, m):
-            ovs = []
-            for l in layers:
-                fi, fj = factors[(names[i], l)], factors[(names[j], l)]
-                if fi.shape[1] > 0 and fj.shape[1] > 0:
-                    ovs.append(gram_operator_pair_metrics(fi, fj, max_rank=max_rank)["overlap_cos"])
-            val = float(np.mean(ovs)) if ovs else 0.0
-            gram[i, j] = gram[j, i] = val
+            if norms[j] > 0.0:
+                c = float(k_mat[i, j] / (norms[i] * norms[j]))
+                gram[i, j] = gram[j, i] = c
 
     gram = 0.5 * (gram + gram.T)
     eigs, evecs = np.linalg.eigh(gram)
-    eigs_pos = np.maximum(eigs, float(ridge))
-    logdet = float(np.sum(np.log(eigs_pos)))
-    stack_idx = math.exp(logdet / max(float(m), 1.0)) if m > 0 else 1.0
+    r_val = float(ridge)
+    sign, logdet = np.linalg.slogdet(gram + r_val * np.eye(m, dtype=np.float64))
+    if m > 0 and sign <= 0.0:
+        raise ValueError(f"Non-positive regularized Gram determinant (sign={sign})")
+    ld = float(logdet) if m > 0 else 0.0
+    stack_idx = math.exp(ld / float(m)) / (1.0 + r_val) if m > 0 else 1.0
 
     return {
         "names": names,
         "gram_matrix": gram,
         "eigenvalues": eigs,
         "eigenvectors": evecs,
-        "regulator_logdet": round(logdet, 6),
+        "regulator_logdet": round(ld, 6),
         "stackability_index": round(stack_idx, 6),
         "min_eigenvalue": round(float(eigs[0]), 6) if m > 0 else 1.0,
         "max_eigenvalue": round(float(eigs[-1]), 6) if m > 0 else 1.0,
@@ -77,18 +101,24 @@ def regulator_stackability_score(
     *,
     ridge: float = 1e-6,
 ) -> dict[str, float]:
-    """Evaluate zero-data Stackability Score log det(G_S) for any subset of cartridges."""
+    """Evaluate zero-data Stackability Score log det(G_S + ridge I) for any subset of cartridges."""
+    if float(ridge) <= 0.0:
+        raise ValueError(f"ridge must be > 0, got {ridge}")
     all_names: list[str] = list(regulator_result["names"])
     idx = [all_names.index(n) for n in subset_names if n in all_names]
     if not idx:
         return {"n_carts": 0, "regulator_logdet": 0.0, "stackability_index": 1.0, "min_eigenvalue": 1.0}
     sub = np.asarray(regulator_result["gram_matrix"], dtype=np.float64)[np.ix_(idx, idx)]
-    eigs = np.maximum(np.linalg.eigvalsh(sub), float(ridge))
-    ld = float(np.sum(np.log(eigs)))
+    eigs = np.linalg.eigvalsh(sub)
+    r_val = float(ridge)
+    sign, logdet = np.linalg.slogdet(sub + r_val * np.eye(len(idx), dtype=np.float64))
+    if sign <= 0.0:
+        raise ValueError(f"Non-positive regularized subset Gram determinant (sign={sign})")
+    ld = float(logdet)
     return {
         "n_carts": len(idx),
         "regulator_logdet": round(ld, 6),
-        "stackability_index": round(math.exp(ld / float(len(idx))), 6),
+        "stackability_index": round(math.exp(ld / float(len(idx))) / (1.0 + r_val), 6),
         "min_eigenvalue": round(float(eigs[0]), 6),
     }
 
