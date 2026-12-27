@@ -155,6 +155,7 @@ def compute_manifold_expert_alignment(
     p_dom_tok_by_layer: Sequence[np.ndarray] | None = None,
     p_neu_tok_by_layer: Sequence[np.ndarray] | None = None,
     rank_use: int | None = None,
+    simplex_weight_power: float = 0.0,
     eps: float = 1e-6,
 ) -> dict[str, np.ndarray]:
     """Zero-35B-donor manifold_scry_3d alignment on Standalone LoomCore OS residual states."""
@@ -172,6 +173,14 @@ def compute_manifold_expert_alignment(
     for l in range(n_l):
         xd = np.asarray(x_dom_by_layer[l], dtype=np.float32)
         xn = np.asarray(x_neu_by_layer[l], dtype=np.float32)
+        if has_p and float(simplex_weight_power) > 0.0:
+            pd_w = np.asarray(p_dom_tok_by_layer[l], dtype=np.float64)  # type: ignore[index]
+            pn_m = np.mean(np.asarray(p_neu_tok_by_layer[l], dtype=np.float64), axis=0)  # type: ignore[index]
+            tv = 0.5 * np.sum(np.abs(pd_w - pn_m[None, :]), axis=1)
+            wt = np.maximum(tv - float(np.median(tv)), 0.0) ** float(simplex_weight_power)
+            wt = wt / float(np.sum(wt)) if float(np.sum(wt)) > 1e-12 else np.full(xd.shape[0], 1.0 / max(xd.shape[0], 1))
+        else:
+            wt = np.full(xd.shape[0], 1.0 / max(xd.shape[0], 1), dtype=np.float64)
         xd_u, xn_u = _unit_rows(xd), _unit_rows(xn)
         mu_n = np.mean(xn_u, axis=0, keepdims=True)
         xd_c, xn_c = xd_u - mu_n, xn_u - mu_n
@@ -189,7 +198,7 @@ def compute_manifold_expert_alignment(
             uk = ul[:, :, k]
             wk2 = (sn[:, k].astype(np.float64)) ** 2
             pd_c, pn_c = xd_c @ uk.T, xn_c @ uk.T
-            ed += wk2 * np.mean(pd_c * pd_c, axis=0, dtype=np.float64)
+            ed += wk2 * (wt @ (pd_c * pd_c).astype(np.float64))
             en += wk2 * np.mean(pn_c * pn_c, axis=0, dtype=np.float64)
             if has_p:
                 sk = sl[:, k][None, :]
@@ -201,7 +210,7 @@ def compute_manifold_expert_alignment(
         if has_p:
             pd_tok = np.asarray(p_dom_tok_by_layer[l], dtype=np.float32)  # type: ignore[index]
             pn_tok = np.asarray(p_neu_tok_by_layer[l], dtype=np.float32)  # type: ignore[index]
-            r3d_dom[l] = np.mean(pd_tok * np.sqrt(np.maximum(resp_d2, 0.0)), axis=0, dtype=np.float64)
+            r3d_dom[l] = wt @ (pd_tok * np.sqrt(np.maximum(resp_d2, 0.0))).astype(np.float64)
             r3d_neu[l] = np.mean(pn_tok * np.sqrt(np.maximum(resp_n2, 0.0)), axis=0, dtype=np.float64)
 
         rl = np.asarray(r_unit[l], dtype=np.float32)

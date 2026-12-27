@@ -59,12 +59,32 @@ class TestWavefrontUniversalExtraction(unittest.TestCase):
         self.assertEqual(sum(len(v) for v in emap_late.values()), 10)
 
     def test_shrinkage_renorm_boundary_laws(self) -> None:
-        vals = shrinkage_renorm_scale(np.array([0.0, 0.01, 0.35, 0.50, 1.0]), lam=0.06, max_gain=2.5)
+        vals = shrinkage_renorm_scale(np.array([0.0, 0.05, 0.15, 0.39, 1.0]), lam=0.15, max_gain=1.6)
         self.assertAlmostEqual(float(vals[0]), 0.0, places=12)
-        self.assertLess(float(vals[1]), 0.25)
-        self.assertGreater(float(vals[2]), 1.6)
-        self.assertLessEqual(float(np.max(vals)), 2.5)
+        self.assertLess(float(vals[1]), 0.5)
+        self.assertAlmostEqual(float(vals[2]), 1.0, places=12)
+        self.assertGreater(float(vals[3]), 1.45)
+        self.assertLessEqual(float(np.max(vals)), 1.6)
         self.assertAlmostEqual(float(vals[4]), 1.0, places=12)
+
+    def test_simplex_departure_token_weighting_focuses_on_domain_tokens(self) -> None:
+        from loom.scry_moe.discovery import compute_manifold_expert_alignment
+
+        rng = np.random.default_rng(42)
+        n_l, n_e, d, r = 2, 8, 16, 4
+        u_in = rng.standard_normal((n_l, n_e, d, r)).astype(np.float32)
+        s_in = np.ones((n_l, n_e, r), dtype=np.float32)
+        r_unit = rng.standard_normal((n_l, n_e, d)).astype(np.float32)
+        # Neutral prose hits expert 0; domain prose is 80% filler (expert 0) + 20% domain tokens (expert 3)
+        x_neu = [rng.standard_normal((20, d)).astype(np.float32) for _ in range(n_l)]
+        x_dom = [rng.standard_normal((20, d)).astype(np.float32) for _ in range(n_l)]
+        p_neu = [np.eye(n_e, dtype=np.float32)[np.zeros(20, dtype=int)] for _ in range(n_l)]
+        p_dom = [np.eye(n_e, dtype=np.float32)[np.array([0] * 16 + [3] * 4)] for _ in range(n_l)]
+        res_u = compute_manifold_expert_alignment(x_dom, x_neu, u_in=u_in, s_in=s_in, r_unit=r_unit, p_dom_tok_by_layer=p_dom, p_neu_tok_by_layer=p_neu, simplex_weight_power=0.0)
+        res_s = compute_manifold_expert_alignment(x_dom, x_neu, u_in=u_in, s_in=s_in, r_unit=r_unit, p_dom_tok_by_layer=p_dom, p_neu_tok_by_layer=p_neu, simplex_weight_power=2.0)
+        # Under simplex weighting, domain expert 3 dominates filler expert 0
+        self.assertGreater(float(res_s["r3d_raw"][3]), float(res_s["r3d_raw"][0]))
+        self.assertGreater(float(res_s["r3d_raw"][3]), float(res_u["r3d_raw"][3]))
 
     def test_quiver_conduit_exact_od_invariance(self) -> None:
         rng = np.random.default_rng(123)
@@ -170,11 +190,14 @@ class TestWavefrontUniversalExtraction(unittest.TestCase):
             "discover", "wavefront", "--atlas", "a.npz", "--core", "core",
             "--donor-dir", "donor", "--text-dir", "txt", "--out-manifest", "out.json",
             "--domain-id", "demo", "--layer-start-cut", "12", "--auto-k", "--max-k", "768",
+            "--simplex-power", "2.0", "--exclude-base-glue", "glue.json",
         ])
         self.assertEqual(a1.discover_cmd, "wavefront")
         self.assertEqual(a1.layer_start_cut, 12)
         self.assertTrue(a1.auto_k)
         self.assertEqual(a1.max_k, 768)
+        self.assertAlmostEqual(a1.simplex_power, 2.0)
+        self.assertEqual(a1.exclude_base_glue, Path("glue.json"))
 
         a2 = ap.parse_args([
             "discover", "shard-subcones", "--atlas", "a.npz",

@@ -215,6 +215,8 @@ def discover_wavefront_manifest(
     layer_start_cut: int | None = None,
     auto_k: bool = False,
     max_auto_k: int = 1024,
+    simplex_weight_power: float = 2.0,
+    exclude_base_glue: Path | None = None,
     seed: int = 20261226,
 ) -> dict[str, Any]:
     """End-to-end wavefront_scry_3d discovery on Standalone LoomCore OS + os.pread donor tracking."""
@@ -260,11 +262,26 @@ def discover_wavefront_manifest(
     aligned = compute_manifold_expert_alignment(
         x_dom, x_neu, u_in=u_in, s_in=s_in, r_unit=r_unit,
         p_dom_tok_by_layer=p_dom_tok, p_neu_tok_by_layer=p_neu_tok,
+        simplex_weight_power=float(simplex_weight_power),
     )
     scores = diffuse_manifold_on_scry_graph(aligned["local_potential"], a_rw_dc, a_cf_dc)
     sc_2d = scores.reshape(n_l, n_e)
     if use_quiver:
         sc_2d = sc_2d + float(quiver_weight) * quiver_conduit_bonus(u_out, s_out, u_in, s_in, sc_2d)
+
+    excluded_glue_k = 0
+    if exclude_base_glue is not None:
+        bp = Path(exclude_base_glue).expanduser()
+        if bp.is_dir():
+            bp = bp / "manifest.json"
+        bg_emap = json.loads(bp.read_text(encoding="utf-8"))["expert_map"]
+        sc_2d = sc_2d.copy()
+        for l_str, eids in bg_emap.items():
+            li_rel = int(l_str) - l0
+            if 0 <= li_rel < n_l:
+                for e in eids:
+                    sc_2d[li_rel, int(e)] = -1e9
+                    excluded_glue_k += 1
 
     tier_info = recommend_extraction_tier(
         p_dom_mean, layer_offset=l0, target_mass=0.80, static_k_budget=k_total, max_auto_k=max_auto_k,
@@ -313,6 +330,8 @@ def discover_wavefront_manifest(
             "neutral_track_kept_mass": round(float(np.mean(km_neu)), 4),
             "quiver_conduit_enabled": bool(use_quiver),
             "adaptive_mass_enabled": bool(adaptive_mass),
+            "simplex_weight_power": float(simplex_weight_power),
+            "excluded_base_glue_k": int(excluded_glue_k),
             "tier_analysis": tier_info,
         },
         "expert_map": {str(k): v for k, v in emap.items()},

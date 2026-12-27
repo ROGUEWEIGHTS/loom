@@ -166,14 +166,14 @@ def quiver_conduit_bonus(
 def shrinkage_renorm_scale(
     kept_mass: np.ndarray | float,
     *,
-    lam: float = 0.06,
-    max_gain: float = 2.5,
+    lam: float = 0.15,
+    max_gain: float = 1.6,
 ) -> np.ndarray:
     """Bounded Bayesian shrinkage compensator `min(max_gain, (1 + lam) * m / (m^2 + lam))`.
 
     - `m = 0` -> `0.0` (exact silence proportionality; zero divide-by-zero).
-    - `m << sqrt(lam)` (off-domain stray hit) -> `< 1.0` (actively damps stray noise).
-    - `m in [0.25, 0.75]` (width-spread specialist hit) -> smooth bounded boost toward full mass.
+    - `0 < m < lam` (off-domain stray hit) -> `< 1.0` (actively damps stray noise).
+    - `m in (lam, 1)` (width-spread specialist hit) -> smooth bounded boost peaking at `m = sqrt(lam)`.
     - `m = 1` -> `1.0` (exact lossless identity).
     """
     m = np.clip(np.asarray(kept_mass, dtype=np.float64), 0.0, 1.0)
@@ -352,7 +352,7 @@ def recommend_extraction_tier(
         rec_shards = 1
         rec_cut = None
 
-    policy = "shrinkage_renorm" if total_k_at_target > 1.15 * int(static_k_budget) else "zero_masked"
+    policy = "shrinkage_renorm" if total_k_at_target > 0.85 * int(static_k_budget) else "zero_masked"
 
     return {
         "recommended_tier": tier,

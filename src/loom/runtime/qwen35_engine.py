@@ -77,7 +77,7 @@ def make_sparse_qwen35_moe(
             self.bits = int(bits)
             self.group_size = int(group_size)
             self.routing_policy = str(routing_policy)
-            self.shrinkage_lam, self.shrinkage_max_gain = 0.06, 2.5
+            self.shrinkage_lam, self.shrinkage_max_gain = 0.15, 1.6
             self._lut: mx.array | None = None
             self._projs: dict[str, tuple[mx.array, mx.array, mx.array | None]] | None = None
             self._dyn_lut: mx.array | None = None

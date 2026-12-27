@@ -27,8 +27,8 @@ def apply_routing_policy_mx(
     kept: mx.array,
     routing_policy: str,
     *,
-    shrinkage_lam: float = 0.06,
-    shrinkage_max_gain: float = 2.5,
+    shrinkage_lam: float = 0.15,
+    shrinkage_max_gain: float = 1.6,
 ) -> mx.array:
     """Apply cross-donor MoE routing policy (`zero_masked`, `renorm_if_hit`, `kept_mass`, `shrinkage_renorm`)."""
     if routing_policy == "renorm_if_hit":
@@ -59,8 +59,8 @@ class SparseCartridgeMoeBlock(nn.Module):
         group_size: int = 64,
         mode: str = "affine",
         routing_policy: str = "zero_masked",
-        shrinkage_lam: float = 0.06,
-        shrinkage_max_gain: float = 2.5,
+        shrinkage_lam: float = 0.15,
+        shrinkage_max_gain: float = 1.6,
     ):
         super().__init__()
         self.gate = gate
@@ -207,7 +207,11 @@ class SparseCartridgeMoeBlock(nn.Module):
         x_gate = self._qmm(x_in, "gate_proj", safe_local)
         routed = self._qmm(nn.silu(x_gate) * x_up, "down_proj", safe_local).squeeze(-2)
         out = (routed * masked_scores[..., None].astype(routed.dtype)).sum(axis=-2)
-        eff_policy = "zero_masked" if self._base_only else self.routing_policy
+        eff_policy = (
+            "shrinkage_renorm"
+            if (self._base_only and self.routing_policy == "shrinkage_renorm")
+            else ("zero_masked" if self._base_only else self.routing_policy)
+        )
         out = apply_routing_policy_mx(
             out, kept, eff_policy,
             shrinkage_lam=self.shrinkage_lam, shrinkage_max_gain=self.shrinkage_max_gain,
