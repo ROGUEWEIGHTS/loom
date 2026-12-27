@@ -143,31 +143,20 @@ class RoundTripCoProcessorStreamer:
         return xf - mx.logsumexp(xf, axis=-1, keepdims=True)
 
     def stream_turn(
-        self,
-        prompt: str,
-        *,
-        user_span: tuple[int, int] | None = None,
-        max_tokens: int = 512,
-        stop_strings: Sequence[str] = ("<|im_end|>", "<|endoftext|>"),
-        auto_page: bool = True,
-        manual_paths: Sequence[Path] | None = None,
-        on_page: Callable[[PageEvent], None] | None = None,
+        self, prompt: str, *, user_span: tuple[int, int] | None = None, max_tokens: int = 512,
+        stop_strings: Sequence[str] = ("<|im_end|>", "<|endoftext|>"), auto_page: bool = True,
+        manual_paths: Sequence[Path] | None = None, on_page: Callable[[PageEvent], None] | None = None,
         stats_out: dict[str, Any] | None = None,
     ) -> Iterator[tuple[int, str]]:
         import mlx.core as mx
 
-        t0 = time.perf_counter()
-        t_first = t0
-        acc, n_gen = "", 0
-        active_doms: list[str] = []
+        t0 = t_first = time.perf_counter()
+        acc, n_gen, active_doms = "", 0, []
         try:
             ids = list(self.tok.encode(prompt, add_special_tokens=False))
             h_cache = self.host_m.make_cache()
             lg_h0, xh0 = self._host_step(ids, h_cache, capture_taps=True)
-
-            use_coproc = False
-            c_cache: list[Any] | None = None
-            lp_b0: Any = None
+            use_coproc, c_cache, lp_b0 = False, None, None
 
             if auto_page and len(self.ctrl.pager.index.entries) > 0:
                 if self.ctrl.pager.active_domains:
@@ -207,8 +196,10 @@ class RoundTripCoProcessorStreamer:
                 lg_c0 = self._coproc_step(ids, xh0, c_cache, offset=0)
                 lp_h0, lp_c0 = self._log_softmax(lg_h0), self._log_softmax(lg_c0)
                 if self.quotient_gate:
-                    from loom.runtime.quotient_routing import quotient_gate_logit_delta_mx
-                    comb0, _ = quotient_gate_logit_delta_mx(lp_h0, lp_c0, lp_b0, alpha_max=self.alpha_delta)
+                    from loom.runtime.equivariant_bsd_gate import quotient_gate_with_sha_mx
+                    comb0, sha0 = quotient_gate_with_sha_mx(lp_h0, lp_c0, lp_b0, alpha_max=self.alpha_delta)
+                    if stats_out is not None:
+                        stats_out["sha_gate"] = sha0
                 else:
                     comb0 = lp_h0 + self.alpha_delta * (lp_c0 - lp_b0)
                 tok = int(mx.argmax(comb0).item())
@@ -268,7 +259,7 @@ class LiveCoProcessorBackend:
     def __init__(
         self, *, core_dir: Path, spec: CoreArchSpec, cart_dirs: Sequence[Path], host_key: str = "qwen35_4b",
         key_dir: Path | None = None, base_glue_dir: Path | None = None, max_active: int = 1,
-        bf16_host: bool = False, verify_sha: bool = False,
+        bf16_host: bool = False, verify_sha: bool = False, isotypical_beta: float = 0.5, quotient_gate: bool = True,
     ) -> None:
         import mlx.core as mx
         from mlx_lm import load as mlx_load
@@ -286,6 +277,7 @@ class LiveCoProcessorBackend:
         self.pager = CartridgePager(
             self.index, max_active=max_active, idf_alpha=0.90, mount_threshold=0.055,
             evict_threshold=0.025, swap_margin=0.015, min_hold_steps=1, secondary_ratio=0.72,
+            isotypical_beta=isotypical_beta,
         )
         if key_dir is None:
             raise FileNotFoundError(f"Missing .loomkey for co-processor host {host_key!r}; pass --key.")
@@ -298,7 +290,10 @@ class LiveCoProcessorBackend:
         self.rt = LoomCoreRuntime(core_dir, load_l00_forge=True, verify_sha=verify_sha)
         self.ctrl = AutoPagingController(self.rt, self.pager)
         self.ctrl.ensure_base_mounted()
-        self.coproc = RoundTripCoProcessorStreamer(host_m, host_tok, self.rt, key_dir, self.ctrl)
+        self.coproc = RoundTripCoProcessorStreamer(host_m, host_tok, self.rt, key_dir, self.ctrl, quotient_gate=quotient_gate)
+        if len(self.index.entries) > 1:
+            from loom.runtime.quotient_routing import calibrate_neutral_coset_mass
+            self.pager.set_neutral_baseline(calibrate_neutral_coset_mass(self.coproc, self.ctrl, self._format_chat))
         print(f"[loom serve] Ready ({self.model_id} | mode=roundtrip_coprocessor | carts={len(self.index.entries)} | RAM={mx.get_active_memory()/1e9:.2f} GB)", flush=True)
 
     def _active_domains(self) -> list[str]:

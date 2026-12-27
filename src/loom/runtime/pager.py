@@ -65,6 +65,7 @@ class CartridgePager:
         min_hold_steps: int = 2,
         secondary_ratio: float = 0.0,
         quotient_beta: float = 0.0,
+        isotypical_beta: float = 0.0,
         neutral_mass: np.ndarray | None = None,
         neutral_strength: float = 1.0,
     ):
@@ -78,6 +79,7 @@ class CartridgePager:
         self.min_hold_steps = max(0, int(min_hold_steps))
         self.secondary_ratio = float(secondary_ratio)
         self.quotient_beta = float(quotient_beta)
+        self.isotypical_beta = float(isotypical_beta)
         self._neutral_mass: np.ndarray | None = (
             np.asarray(neutral_mass, dtype=np.float32).reshape(index.n_slots) if neutral_mass is not None else None
         )
@@ -146,7 +148,9 @@ class CartridgePager:
         m_score = subtract_neutral_coset(m, self._neutral_mass, strength=self.neutral_strength)
 
         prev_active = list(self._active)
-        cands = self.index.score_router_mass(m_score, idf_alpha=self.idf_alpha, quotient_beta=self.quotient_beta)
+        cands = self.index.score_router_mass(
+            m_score, idf_alpha=self.idf_alpha, quotient_beta=self.quotient_beta, isotypical_beta=self.isotypical_beta
+        )
         by_dom = {c.domain_id: c for c in cands}
         top_score = cands[0].combined_score if cands else 0.0
 
@@ -166,7 +170,11 @@ class CartridgePager:
 
         while len(self._active) < self.max_active:
             step_cands = self.index.score_router_mass(
-                m_score, covered_mask=self._covered_mask(), idf_alpha=self.idf_alpha, quotient_beta=self.quotient_beta
+                m_score,
+                covered_mask=self._covered_mask(),
+                idf_alpha=self.idf_alpha,
+                quotient_beta=self.quotient_beta,
+                isotypical_beta=self.isotypical_beta,
             )
             best = next((c for c in step_cands if c.domain_id not in self._active), None)
             if best is None or best.marginal_kept_mass < self.mount_threshold:
@@ -184,6 +192,7 @@ class CartridgePager:
                 covered_mask=self._covered_mask(exclude=weakest),
                 idf_alpha=self.idf_alpha,
                 quotient_beta=self.quotient_beta,
+                isotypical_beta=self.isotypical_beta,
             )
             re_by_dom = {c.domain_id: c for c in re_cands}
             challenger = next((c for c in re_cands if c.domain_id not in self._active), None)

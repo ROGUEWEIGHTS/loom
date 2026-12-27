@@ -165,3 +165,35 @@ def quotient_gate_logit_delta_mx(
     conf_factor = 1.0 - float(host_conf_damp) * (p_max ** 2) * (1.0 - gate_surge)
     alpha_eff = float(alpha_max) * gate_surge * max(0.0, conf_factor)
     return lh + alpha_eff * dz, alpha_eff
+
+
+NEUTRAL_COSET_PROBES: tuple[str, ...] = (
+    "Summarize the main causes of the American Civil War in two sentences.",
+    "Explain why autumn leaves change color as temperatures drop.",
+    "Write a short paragraph describing a quiet walk along the ocean shore.",
+    "What is the difference between weather and climate?",
+)
+
+
+def calibrate_neutral_coset_mass(
+    coproc: Any,
+    ctrl: Any,
+    format_chat_fn: Any,
+    *,
+    probes: tuple[str, ...] = NEUTRAL_COSET_PROBES,
+) -> np.ndarray:
+    """Measure the 4-prompt neutral-English router coset baseline `m_0` in ~0.15s at server startup."""
+    from loom.runtime.coprocessor import _drain_focused_mass
+
+    masses = []
+    ctrl.enable_telemetry(True)
+    try:
+        for text in probes:
+            prompt, (u0, u1) = format_chat_fn([{"role": "user", "content": text}])
+            ids = list(coproc.tok.encode(prompt, add_special_tokens=False))
+            _, xh = coproc._host_step(ids, coproc.host_m.make_cache(), capture_taps=True)
+            _ = coproc._coproc_step(ids, xh, coproc.rt.make_cache(), offset=0)
+            masses.append(_drain_focused_mass(ctrl, u0, u1))
+    finally:
+        ctrl.enable_telemetry(False)
+    return np.mean(np.stack(masses, axis=0), axis=0).astype(np.float32)

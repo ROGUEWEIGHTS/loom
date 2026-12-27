@@ -326,3 +326,62 @@ class PositiveLaplaceGate:
             "sha_action": sha["action"],
             "host_p_max": round(p_max, 5),
         }
+
+
+def quotient_gate_with_sha_mx(
+    lp_host: Any,
+    lp_cart: Any,
+    lp_base: Any,
+    *,
+    alpha_max: float = 0.70,
+    kl_tau: float = 0.80,
+    kl_width: float = 0.40,
+    host_conf_damp: float = 0.75,
+    sha_damp: float = 0.50,
+    local_kept_mass: float = 0.5,
+    alarm_threshold: float = 0.55,
+) -> tuple[Any, dict[str, Any]]:
+    """Fast MLX Aitchison KL-surge gate with live Neural-Sha wrong-cartridge damping."""
+    import mlx.core as mx
+
+    lh = lp_host.astype(mx.float32)
+    lc = lp_cart.astype(mx.float32)
+    lb = lp_base.astype(mx.float32)
+    dz = lc - lb
+    p_h = mx.exp(lh)
+    p_c = mx.exp(lc)
+
+    cart_top_mx = mx.argmax(lc)
+    p_hmax_mx = mx.max(p_h)
+    p_cmax_mx = mx.max(p_c)
+    kl_cb_mx = mx.sum(p_c * dz)
+    kl_ch_mx = mx.sum(p_c * (lc - lh))
+    kl_hc_mx = mx.sum(p_h * (lh - lc))
+    h_on_ctop_mx = p_h[cart_top_mx]
+    mx.eval(p_hmax_mx, p_cmax_mx, kl_cb_mx, kl_ch_mx, kl_hc_mx, h_on_ctop_mx)
+
+    p_max = float(p_hmax_mx.item())
+    c_max = float(p_cmax_mx.item())
+    kl_cb = max(float(kl_cb_mx.item()), 0.0)
+    kl_ch = max(float(kl_ch_mx.item()), 0.0)
+    kl_hc = max(float(kl_hc_mx.item()), 0.0)
+    h_on_ctop = float(h_on_ctop_mx.item())
+
+    local_conf = max(c_max, float(np.clip(local_kept_mass, 0.0, 1.0)))
+    asym_shock = max(0.0, kl_ch - kl_cb)
+    conflict = p_max * local_conf * (1.0 - math.exp(-0.25 * (asym_shock + 0.5 * kl_hc)))
+    sha_score = float(np.clip(conflict * (1.0 - min(1.0, h_on_ctop / 0.08)), 0.0, 1.0))
+    sha_action = "page_in_or_fallback" if sha_score >= alarm_threshold else ("damp" if sha_score >= 0.5 * alarm_threshold else "accept")
+
+    gate_surge = 1.0 / (1.0 + math.exp(-(kl_cb - float(kl_tau)) / max(float(kl_width), 1e-6)))
+    conf_factor = 1.0 - float(host_conf_damp) * (p_max ** 2) * (1.0 - gate_surge)
+    sha_factor = 1.0 - float(sha_damp) * sha_score
+    alpha_eff = float(alpha_max) * gate_surge * max(0.0, conf_factor) * max(0.0, sha_factor)
+    info = {
+        "alpha_eff": round(alpha_eff, 5),
+        "kl_surge": round(kl_cb, 5),
+        "sha_score": round(sha_score, 5),
+        "sha_action": sha_action,
+        "host_p_max": round(p_max, 5),
+    }
+    return lh + alpha_eff * dz, info

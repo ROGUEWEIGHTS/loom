@@ -95,13 +95,35 @@ def _cmd_discover_base_glue(args: argparse.Namespace) -> None:
     from loom.scry_moe.discovery import make_layer_matched_random_control, select_budgeted_experts
     from loom.scry_moe.graph import build_dc_cleaned_circuit_graph, predict_static_base_glue
 
-    atlas = np.load(args.atlas)
-    u_out, s_out, u_in, s_in, r_unit = atlas["u_out"], atlas["s_out"], atlas["u_in"], atlas["s_in"], atlas["r_unit"]
-    l0 = int(atlas["layer_indices"][0])
-    n_l, n_e = int(u_out.shape[0]), int(u_out.shape[1])
-    g = build_dc_cleaned_circuit_graph(u_out, s_out, u_in, s_in, r_unit)
-    scores = predict_static_base_glue(g["a_rw_dc"], g["a_cf_dc"], n_l, n_e)
-    emap = select_budgeted_experts(scores, layer_offset=l0, n_layers=n_l, n_experts=n_e, k_total=args.k_total, min_per_layer=args.min_per_layer)
+    if args.sparse_graph is not None:
+        from loom.scry_moe.sheaf_cohomology import hodge_h1_hole_fill
+        from loom.scry_moe.sparse_graph import score_dc_static_glue
+
+        sg = np.load(args.sparse_graph)
+        n_l, n_e, l0 = int(args.n_layers), int(args.n_experts), int(args.layer_start)
+        scores = score_dc_static_glue(sg["out_rw"], sg["out_cf"], n_l, n_e)
+        if args.hodge_hole_fill:
+            slots, hinfo = hodge_h1_hole_fill(
+                scores, sg["fwd_idx"], sg["fwd_val"], sg["bwd_idx"], sg["bwd_val"],
+                n_layers=n_l, n_experts=n_e, budget_k=args.k_total,
+                seed_frac=args.seed_frac, bridge_weight=args.bridge_weight, laplace_rate=args.laplace_rate,
+            )
+            emap: dict[int, list[int]] = {}
+            for s in slots.tolist():
+                li, ei = divmod(int(s), n_e)
+                emap.setdefault(l0 + li, []).append(ei)
+            pruning_extra: dict[str, Any] = {"hodge_hole_fill": True, "chi_gain": hinfo["chi_gain"], "riemann_roch_chi": hinfo["hole_filled"]["riemann_roch_chi"], "betti0": hinfo["hole_filled"]["betti0_components"]}
+        else:
+            emap = select_budgeted_experts(scores, layer_offset=l0, n_layers=n_l, n_experts=n_e, k_total=args.k_total, min_per_layer=args.min_per_layer)
+            pruning_extra = {"hodge_hole_fill": False}
+    else:
+        atlas = np.load(args.atlas)
+        u_out, s_out, u_in, s_in, r_unit = atlas["u_out"], atlas["s_out"], atlas["u_in"], atlas["s_in"], atlas["r_unit"]
+        l0, n_l, n_e = int(atlas["layer_indices"][0]), int(u_out.shape[0]), int(u_out.shape[1])
+        g = build_dc_cleaned_circuit_graph(u_out, s_out, u_in, s_in, r_unit)
+        scores = predict_static_base_glue(g["a_rw_dc"], g["a_cf_dc"], n_l, n_e)
+        emap = select_budgeted_experts(scores, layer_offset=l0, n_layers=n_l, n_experts=n_e, k_total=args.k_total, min_per_layer=args.min_per_layer)
+        pruning_extra = {"hodge_hole_fill": False}
     cmap = make_layer_matched_random_control(emap, n_experts=n_e)
     manifest = {
         "schema_version": SCHEMA_VERSION, "kind": "loomcart",
@@ -109,14 +131,14 @@ def _cmd_discover_base_glue(args: argparse.Namespace) -> None:
         "discovery_mechanism": "static_scry_3d_dc",
         "description": "Zero-prompt DC-cleaned static scry Base-Glue (dc_out_rw_plus_cf)",
         "routing_policy": "zero_masked", "weights_included": False,
-        "pruning": {"discovery_mechanism": "static_scry_3d_dc", "k_kept": sum(len(v) for v in emap.values())},
+        "pruning": {"discovery_mechanism": "static_scry_3d_dc", "k_kept": sum(len(v) for v in emap.values()), **pruning_extra},
         "expert_map": {str(k): v for k, v in emap.items()},
         "control_map": {str(k): v for k, v in cmap.items()},
         "leakage_audit": {"probe_eval_overlap": 0}, "files": {},
     }
     args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
     args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"Wrote static_scry_3d_dc Base-Glue manifest (k={manifest['pruning']['k_kept']}) -> {args.out_manifest}")
+    print(f"Wrote static_scry_3d_dc Base-Glue manifest (k={manifest['pruning']['k_kept']}, hodge={pruning_extra.get('hodge_hole_fill')}) -> {args.out_manifest}")
 
 
 def _cmd_discover_blind(args: argparse.Namespace) -> None:
@@ -234,7 +256,15 @@ def build_parser() -> argparse.ArgumentParser:
     dsub = p_disc.add_subparsers(dest="discover_cmd", required=True)
 
     pb = dsub.add_parser("base-glue", help="Zero-prompt DC-cleaned static_scry_3d_dc Base-Glue")
-    pb.add_argument("--atlas", type=Path, required=True)
+    pb.add_argument("--atlas", type=Path, default=None)
+    pb.add_argument("--sparse-graph", type=Path, default=None, help="Sparse scry graph .npz for large MoEs (e.g. 397B)")
+    pb.add_argument("--hodge-hole-fill", action="store_true", help="Use Hodge H^1 gluing-bridge hole-filling over --sparse-graph")
+    pb.add_argument("--seed-frac", type=float, default=0.65)
+    pb.add_argument("--bridge-weight", type=float, default=0.65)
+    pb.add_argument("--laplace-rate", type=float, default=0.20)
+    pb.add_argument("--n-layers", type=int, default=56)
+    pb.add_argument("--n-experts", type=int, default=512)
+    pb.add_argument("--layer-start", type=int, default=4)
     pb.add_argument("--out-manifest", type=Path, required=True)
     pb.add_argument("--k-total", type=int, default=1330)
     pb.add_argument("--min-per-layer", type=int, default=12)

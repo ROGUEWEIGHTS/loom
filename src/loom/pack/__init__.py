@@ -21,6 +21,11 @@ from loom.pack.delta import (
     pack_base_and_delta_cartridges,
     resolve_delta_dependencies,
 )
+from loom.pack.isogeny_delta import (
+    pack_isogeny_bridge_deltas,
+    plan_isogeny_bridge_deltas,
+    stackability_report_for_domains,
+)
 from loom.pack.fast_pack import pack_cartridge_pread
 from loom.pack.key_groupoid import (
     ProcrustesKey,
@@ -76,7 +81,11 @@ __all__ = [
     "load_loomkey",
     "merge_expert_maps",
     "normalize_expert_map",
+    "pack_base_and_delta_cartridges",
+    "pack_isogeny_bridge_deltas",
+    "plan_isogeny_bridge_deltas",
     "polar_factor_key",
+    "stackability_report_for_domains",
     "RemoteRangeClient",
     "RemoteShardStreamReader",
     "default_structural_keep_fn",
