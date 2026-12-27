@@ -175,6 +175,19 @@ class LoomCoreRuntime:
         self.mounted_meta = meta
         return meta
 
+    def set_base_subset_map(self, base_expert_map: dict[int, Sequence[int]] | None) -> None:
+        """Install zero-copy Base-Glue LUT masks on all mounted MoE layers for per-token contrastive decoding."""
+        start = 1 if self._l00_forge_loaded else 0
+        for li in range(start, len(self.layers)):
+            ids = base_expert_map.get(li) if base_expert_map else None
+            self.layers[li].mlp.set_base_subset(ids)
+
+    def set_base_only(self, enabled: bool) -> None:
+        """Toggle zero-copy Base-Glue-only mode across mounted MoE layers."""
+        start = 1 if self._l00_forge_loaded else 0
+        for li in range(start, len(self.layers)):
+            self.layers[li].mlp.set_base_only(enabled)
+
     def core_param_bytes(self) -> int:
         return int(sum(int(v.nbytes) for _, v in tree_flatten(self.lm.parameters())))
 

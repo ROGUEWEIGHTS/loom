@@ -80,6 +80,8 @@ class SparseCartridgeMoeBlock(nn.Module):
         self._telemetry_buf: list[tuple[mx.array, mx.array]] = []
         self._mounted_ids: tuple[int, ...] = ()
         self._global_to_local: mx.array | None = None
+        self._base_global_to_local: mx.array | None = None
+        self._base_only: bool = False
         self._expert_scales: mx.array | None = None
         self._projs: dict[str, tuple[mx.array, mx.array, mx.array | None]] | None = None
 
@@ -114,8 +116,26 @@ class SparseCartridgeMoeBlock(nn.Module):
     def unmount_experts(self) -> None:
         self._mounted_ids = ()
         self._global_to_local = None
+        self._base_global_to_local = None
+        self._base_only = False
         self._expert_scales = None
         self._projs = None
+
+    def set_base_subset(self, base_expert_ids: Sequence[int] | None) -> None:
+        """Register a zero-copy Base-Glue LUT subset within the currently mounted experts."""
+        if not base_expert_ids or not self._mounted_ids:
+            self._base_global_to_local = None
+            return
+        bset = {int(e) for e in base_expert_ids}
+        lut = np.full((self.num_experts,), -1, dtype=np.int32)
+        for local_i, global_e in enumerate(self._mounted_ids):
+            if global_e in bset:
+                lut[global_e] = local_i
+        self._base_global_to_local = mx.array(lut, dtype=mx.int32)
+
+    def set_base_only(self, enabled: bool) -> None:
+        """Toggle zero-copy Base-Glue-only evaluation without remounting cartridge weights."""
+        self._base_only = bool(enabled)
 
     def mount_experts(
         self,
@@ -157,7 +177,8 @@ class SparseCartridgeMoeBlock(nn.Module):
 
     def __call__(self, x: mx.array) -> mx.array:
         shared_y = self._shared_expert_scale(x) * self.shared_expert(x)
-        has_experts = self._projs is not None and self._global_to_local is not None
+        active_lut = self._base_global_to_local if self._base_only else self._global_to_local
+        has_experts = self._projs is not None and active_lut is not None
         if not has_experts and not self._telemetry_enabled:
             return shared_y
 
@@ -171,12 +192,12 @@ class SparseCartridgeMoeBlock(nn.Module):
         if not has_experts:
             return shared_y
 
-        local = self._global_to_local[inds]
+        local = active_lut[inds]
         present = local >= 0
         safe_local = mx.where(present, local, mx.zeros_like(local))
         masked_scores = mx.where(present, scores, mx.zeros_like(scores))
         kept = masked_scores.sum(axis=-1, keepdims=True)
-        if self._expert_scales is not None:
+        if self._expert_scales is not None and not self._base_only:
             masked_scores = masked_scores * self._expert_scales[safe_local].astype(masked_scores.dtype)
 
         x_in = mx.expand_dims(x, (-2, -3))
@@ -184,8 +205,9 @@ class SparseCartridgeMoeBlock(nn.Module):
         x_gate = self._qmm(x_in, "gate_proj", safe_local)
         routed = self._qmm(nn.silu(x_gate) * x_up, "down_proj", safe_local).squeeze(-2)
         out = (routed * masked_scores[..., None].astype(routed.dtype)).sum(axis=-2)
+        eff_policy = "zero_masked" if self._base_only else self.routing_policy
         out = apply_routing_policy_mx(
-            out, kept, self.routing_policy,
+            out, kept, eff_policy,
             shrinkage_lam=self.shrinkage_lam, shrinkage_max_gain=self.shrinkage_max_gain,
         )
         return out + shared_y

@@ -215,8 +215,9 @@ class CartridgeLibraryIndex:
         self.spec_idf_mat = self.spec_mat * self.idf_weights[None, :]
         self.distinctive_counts = self.spec_mat.sum(axis=1).astype(np.int32)
         self.quotient_dual_mat, self.signature_gram = build_quotient_dual_matrix(self.spec_mat, ridge_lam=0.02)
+        lin_idf_mat = self.spec_mat * np.sqrt(np.maximum(self.idf_weights, 0.01))[None, :]
         self.isotypical_mat, self.isotypical_info = build_isotypical_router(
-            self.spec_idf_mat, gamma=0.08, power=0.5, strip_shared_modes=1, positive_cone=True, norm_mode="l1"
+            lin_idf_mat, gamma=0.08, power=0.5, strip_shared_modes=1, positive_cone=True, norm_mode="l1"
         )
 
     def _fill_mask(self, dst: np.ndarray, emap: Mapping[int, Sequence[int]]) -> None:

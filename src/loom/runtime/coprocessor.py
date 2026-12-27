@@ -135,6 +135,18 @@ class RoundTripCoProcessorStreamer:
         h_in = mx.concatenate([s012, s3.astype(mx.bfloat16)], axis=-1)
         return self.rt.forward_from_cut(self.cut_layer, h_in, cache=cache, offset=offset)[0, -1, :]
 
+    def _coproc_contrastive_step(self, ids: Sequence[int], xh: Any, b_cache: list[Any], c_cache: list[Any], offset: int) -> tuple[Any, Any]:
+        import mlx.core as mx
+
+        s3 = self.rt.capture_l00_s3_mx(ids, cache=c_cache)
+        s012 = (xh.astype(self.W_mx.dtype) @ self.W_mx).astype(mx.bfloat16)[None, :, :]
+        h_in = mx.concatenate([s012, s3.astype(mx.bfloat16)], axis=-1)
+        self.rt.set_base_only(True)
+        lg_b = self.rt.forward_from_cut(self.cut_layer, h_in, cache=b_cache, offset=offset)[0, -1, :]
+        self.rt.set_base_only(False)
+        lg_c = self.rt.forward_from_cut(self.cut_layer, h_in, cache=c_cache, offset=offset)[0, -1, :]
+        return lg_b, lg_c
+
     @staticmethod
     def _log_softmax(x: Any) -> Any:
         import mlx.core as mx
@@ -156,7 +168,8 @@ class RoundTripCoProcessorStreamer:
             ids = list(self.tok.encode(prompt, add_special_tokens=False))
             h_cache = self.host_m.make_cache()
             lg_h0, xh0 = self._host_step(ids, h_cache, capture_taps=True)
-            use_coproc, c_cache, lp_b0 = False, None, None
+            use_coproc, c_cache, b_cache, lp_b0 = False, None, None, None
+            base_map = self.ctrl.pager.index.base_glue.expert_map if self.ctrl.pager.index.base_glue else None
 
             if auto_page and len(self.ctrl.pager.index.entries) > 0:
                 if self.ctrl.pager.active_domains:
@@ -174,8 +187,7 @@ class RoundTripCoProcessorStreamer:
                 if dec.active_domains:
                     if on_page is not None:
                         on_page(ev)
-                    active_doms = list(dec.active_domains)
-                    lp_b0 = self._log_softmax(lg_b0)
+                    active_doms, lp_b0, b_cache = list(dec.active_domains), self._log_softmax(lg_b0), l_cache
                     mx.eval(lp_b0)
                     c_cache = self.rt.make_cache()
                     c_cache[0] = l_cache[0]
@@ -184,7 +196,7 @@ class RoundTripCoProcessorStreamer:
                 self.ctrl.ensure_base_mounted()
                 l_cache = self.rt.make_cache()
                 lg_b0 = self._coproc_step(ids, xh0, l_cache, offset=0)
-                lp_b0 = self._log_softmax(lg_b0)
+                lp_b0, b_cache = self._log_softmax(lg_b0), l_cache
                 mx.eval(lp_b0)
                 self.rt.mount(*manual_paths)
                 c_cache = self.rt.make_cache()
@@ -193,6 +205,8 @@ class RoundTripCoProcessorStreamer:
                 use_coproc = True
 
             if use_coproc and c_cache is not None:
+                if self.quotient_gate and hasattr(self.rt, "set_base_subset_map"):
+                    self.rt.set_base_subset_map(base_map)
                 lg_c0 = self._coproc_step(ids, xh0, c_cache, offset=0)
                 lp_h0, lp_c0 = self._log_softmax(lg_h0), self._log_softmax(lg_c0)
                 if self.quotient_gate:
@@ -234,22 +248,28 @@ class RoundTripCoProcessorStreamer:
                     break
                 lg_h, xh = self._host_step([tok], h_cache, capture_taps=use_coproc)
                 if use_coproc and c_cache is not None:
-                    lg_c = self._coproc_step([tok], xh, c_cache, offset=off)
+                    if self.quotient_gate and b_cache is not None and hasattr(self.rt, "set_base_only"):
+                        from loom.runtime.equivariant_bsd_gate import quotient_gate_with_sha_mx
+                        lg_b, lg_c = self._coproc_contrastive_step([tok], xh, b_cache, c_cache, offset=off)
+                        comb, _ = quotient_gate_with_sha_mx(self._log_softmax(lg_h), self._log_softmax(lg_c), self._log_softmax(lg_b), alpha_max=self.alpha_delta)
+                        tok = int(mx.argmax(comb).item())
+                    else:
+                        lg_c = self._coproc_step([tok], xh, c_cache, offset=off)
+                        tok = int(mx.argmax(self._log_softmax(lg_h) + self.alpha_cont * self._log_softmax(lg_c)).item())
                     off += 1
-                    tok = int(mx.argmax(self._log_softmax(lg_h) + self.alpha_cont * self._log_softmax(lg_c)).item())
                 else:
                     tok = int(mx.argmax(lg_h).item())
         finally:
+            if hasattr(self.rt, "set_base_only"):
+                self.rt.set_base_only(False)
             self.ctrl.enable_telemetry(False)
             t_end = time.perf_counter()
             if stats_out is not None:
                 dt = max(1e-6, t_end - t_first)
                 stats_out.update({
-                    "text": acc, "n_tokens": n_gen,
-                    "ttft_ms": round((t_first - t0) * 1000.0, 1),
+                    "text": acc, "n_tokens": n_gen, "ttft_ms": round((t_first - t0) * 1000.0, 1),
                     "decode_tok_s": round(max(0, n_gen - 1) / dt, 1) if n_gen > 1 else 0.0,
-                    "total_ms": round((t_end - t0) * 1000.0, 1),
-                    "final_active_domains": active_doms,
+                    "total_ms": round((t_end - t0) * 1000.0, 1), "final_active_domains": active_doms,
                 })
 
 
@@ -274,11 +294,7 @@ class LiveCoProcessorBackend:
         self.index = CartridgeLibraryIndex.from_cartridge_dirs(
             cart_dirs, base_glue_dir=base_glue_dir, layer_start=spec.layer_start, num_layers=spec.num_moe_layers, num_experts=spec.num_experts,
         ) if (cart_dirs or base_glue_dir) else CartridgeLibraryIndex([], layer_start=spec.layer_start, num_layers=spec.num_moe_layers, num_experts=spec.num_experts)
-        self.pager = CartridgePager(
-            self.index, max_active=max_active, idf_alpha=0.90, mount_threshold=0.055,
-            evict_threshold=0.025, swap_margin=0.015, min_hold_steps=1, secondary_ratio=0.72,
-            isotypical_beta=isotypical_beta,
-        )
+        self.pager = CartridgePager(self.index, max_active=max_active, idf_alpha=0.70, mount_threshold=0.055, evict_threshold=0.025, swap_margin=0.015, min_hold_steps=1, secondary_ratio=0.72, isotypical_beta=isotypical_beta)
         if key_dir is None:
             raise FileNotFoundError(f"Missing .loomkey for co-processor host {host_key!r}; pass --key.")
         print(f"[loom serve] Loading Intact Host: {self.host_spec.repo} ...", flush=True)
@@ -290,7 +306,7 @@ class LiveCoProcessorBackend:
         self.rt = LoomCoreRuntime(core_dir, load_l00_forge=True, verify_sha=verify_sha)
         self.ctrl = AutoPagingController(self.rt, self.pager)
         self.ctrl.ensure_base_mounted()
-        self.coproc = RoundTripCoProcessorStreamer(host_m, host_tok, self.rt, key_dir, self.ctrl, quotient_gate=quotient_gate)
+        self.coproc = RoundTripCoProcessorStreamer(host_m, host_tok, self.rt, key_dir, self.ctrl, alpha_delta=(0.95 if quotient_gate else 0.70), quotient_gate=quotient_gate)
         if len(self.index.entries) > 1:
             from loom.runtime.quotient_routing import calibrate_neutral_coset_mass
             self.pager.set_neutral_baseline(calibrate_neutral_coset_mass(self.coproc, self.ctrl, self._format_chat))
@@ -305,18 +321,13 @@ class LiveCoProcessorBackend:
             "host": self.host_spec.key, "auto_page": self.auto_page, "max_active": self.pager.max_active,
             "pinned_base_glue": self.index.base_glue.domain_id if self.index.base_glue else None,
             "active_cartridges": self._active_domains(), "library_size": len(self.index.entries),
-            "memory_gb": round(self._mx.get_active_memory() / 1e9, 3),
-            "peak_memory_gb": round(self._mx.get_peak_memory() / 1e9, 3),
+            "memory_gb": round(self._mx.get_active_memory() / 1e9, 3), "peak_memory_gb": round(self._mx.get_peak_memory() / 1e9, 3),
             "recent_events": [serialize_page_event(e) for e in self.ctrl.events[-8:]],
         }
 
     def list_cartridges(self) -> list[dict[str, Any]]:
         act = set(self._active_domains())
-        return [{
-            "domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism,
-            "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i]),
-            "host_compatibility": assess_combo(self.host_spec.key, self.spec.arch, "coprocessor", e.domain_id)["tier"],
-        } for i, e in enumerate(self.index.entries)]
+        return [{"domain_id": e.domain_id, "discovery_mechanism": e.discovery_mechanism, "active": e.domain_id in act, "n_distinctive_experts": int(self.index.distinctive_counts[i]), "host_compatibility": assess_combo(self.host_spec.key, self.spec.arch, "coprocessor", e.domain_id)["tier"]} for i, e in enumerate(self.index.entries)]
 
     def mount_domains(self, domains: Sequence[str]) -> dict[str, Any]:
         with self._lock:
@@ -344,22 +355,15 @@ class LiveCoProcessorBackend:
                 p = str(tok.apply_chat_template(list(messages), tokenize=False, add_generation_prompt=True))
         else:
             p = format_chat_prompt(messages)
-        ids = list(tok.encode(p, add_special_tokens=False))
-        q_ids = list(tok.encode(last_u, add_special_tokens=False)) if last_u else []
-        if q_ids:
-            # Locate last user message span near end of prompt for clean router focus
-            for pos in range(len(ids) - len(q_ids), -1, -1):
-                if ids[pos : pos + len(q_ids)] == q_ids:
-                    return p, (pos, pos + len(q_ids))
+        ids, q_ids = list(tok.encode(p, add_special_tokens=False)), (list(tok.encode(last_u, add_special_tokens=False)) if last_u else [])
+        for pos in range(len(ids) - len(q_ids), -1, -1) if q_ids else ():
+            if ids[pos : pos + len(q_ids)] == q_ids:
+                return p, (pos, pos + len(q_ids))
         return p, (0, len(ids))
 
     def stream_chat(self, req: ChatRequest) -> tuple[Iterator[str], dict[str, Any]]:
         prompt, u_span = self._format_chat(req.messages)
-        meta: dict[str, Any] = {
-            "active_cartridges": [], "page_events": [],
-            "prompt_tokens": len(self.coproc.tok.encode(prompt, add_special_tokens=False)),
-            "completion_tokens": 0, "decode_tok_s": 0.0, "ttft_ms": 0.0,
-        }
+        meta: dict[str, Any] = {"active_cartridges": [], "page_events": [], "prompt_tokens": len(self.coproc.tok.encode(prompt, add_special_tokens=False)), "completion_tokens": 0, "decode_tok_s": 0.0, "ttft_ms": 0.0}
 
         def _gen() -> Iterator[str]:
             with self._lock:
@@ -368,26 +372,16 @@ class LiveCoProcessorBackend:
                 if not use_auto:
                     doms = list(req.mount_domains) if req.mount_domains is not None else list(self.active_manual)
                     if doms:
-                        manual_paths = [self.index.base_glue.path] if (self.index.base_glue and self.index.base_glue.path) else []
-                        manual_paths += [self.index.entries[self.index.domain_to_idx[d]].path for d in doms if d in self.index.domain_to_idx and self.index.entries[self.index.domain_to_idx[d]].path]
+                        manual_paths = ([self.index.base_glue.path] if (self.index.base_glue and self.index.base_glue.path) else []) + [self.index.entries[self.index.domain_to_idx[d]].path for d in doms if d in self.index.domain_to_idx and self.index.entries[self.index.domain_to_idx[d]].path]
                 stats: dict[str, Any] = {}
                 stops = req.stop or ("<|im_end|>", "<|endoftext|>")
-
                 def _on_page(ev: PageEvent) -> None:
-                    ser = serialize_page_event(ev)
-                    meta["page_events"].append(ser)
+                    ser = serialize_page_event(ev); meta["page_events"].append(ser)
                     print(f"  [COPROC PAGE] +{ser['mounted']} -{ser['evicted']} ({ser['mount_ms']} ms)", flush=True)
-
                 try:
-                    for _tok, piece in self.coproc.stream_turn(
-                        prompt, user_span=u_span, max_tokens=req.max_tokens, stop_strings=stops,
-                        auto_page=use_auto, manual_paths=manual_paths, on_page=_on_page, stats_out=stats,
-                    ):
+                    for _tok, piece in self.coproc.stream_turn(prompt, user_span=u_span, max_tokens=req.max_tokens, stop_strings=stops, auto_page=use_auto, manual_paths=manual_paths, on_page=_on_page, stats_out=stats):
                         yield piece
                 finally:
-                    meta["active_cartridges"] = stats.get("final_active_domains", self._active_domains())
-                    meta["completion_tokens"] = int(stats.get("n_tokens", 0))
-                    meta["decode_tok_s"] = float(stats.get("decode_tok_s", 0.0))
-                    meta["ttft_ms"] = float(stats.get("ttft_ms", 0.0))
+                    meta.update({"active_cartridges": stats.get("final_active_domains", self._active_domains()), "completion_tokens": int(stats.get("n_tokens", 0)), "decode_tok_s": float(stats.get("decode_tok_s", 0.0)), "ttft_ms": float(stats.get("ttft_ms", 0.0))})
 
         return _gen(), meta

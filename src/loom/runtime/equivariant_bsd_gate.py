@@ -375,7 +375,10 @@ def quotient_gate_with_sha_mx(
 
     gate_surge = 1.0 / (1.0 + math.exp(-(kl_cb - float(kl_tau)) / max(float(kl_width), 1e-6)))
     conf_factor = 1.0 - float(host_conf_damp) * (p_max ** 2) * (1.0 - gate_surge)
-    sha_factor = 1.0 - float(sha_damp) * sha_score
+    # Apply full Neural-Sha damping on low/moderate KL shocks (wrong mounts, neutral prose),
+    # while yielding smoothly on unmistakable >3-nat specialist breakthroughs (e.g. Tarot/foreign facts).
+    sha_weight = 1.0 / (1.0 + (kl_cb / 3.0) ** 2)
+    sha_factor = 1.0 - float(sha_damp) * sha_score * sha_weight
     alpha_eff = float(alpha_max) * gate_surge * max(0.0, conf_factor) * max(0.0, sha_factor)
     info = {
         "alpha_eff": round(alpha_eff, 5),
