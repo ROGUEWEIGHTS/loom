@@ -15,6 +15,7 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
+from loom.pack.opt_mse import balsort_swiglu_expert_np, quantize_opt_mse_affine_np
 from loom.pack.schema import sha256_file, validate_discovery_mechanism, validate_loomcore
 
 
@@ -188,6 +189,18 @@ def _gauge_balance_swiglu_mx(
     return wu_bal, wd_bal
 
 
+def _quantize_mat_mx(
+    mat_bf16: mx.array, *, bits: int, group_size: int, opt_mse: bool = False, n_lloyd_iters: int = 3
+) -> tuple[mx.array, mx.array, mx.array | None]:
+    if opt_mse and int(bits) in (2, 3):
+        pw, psc, pbi = quantize_opt_mse_affine_np(
+            np.asarray(mat_bf16.astype(mx.float32)), bits=int(bits), group_size=int(group_size), n_lloyd_iters=n_lloyd_iters,
+        )
+        return mx.array(pw, dtype=mx.uint32), mx.array(psc, dtype=mx.float32).astype(mx.bfloat16), mx.array(pbi, dtype=mx.float32).astype(mx.bfloat16)
+    res = mx.quantize(mat_bf16, group_size=int(group_size), bits=int(bits), mode="affine")
+    return (res[0], res[1], res[2]) if len(res) == 3 else (res[0], res[1], None)
+
+
 def compress_cartridge_q4(
     src_cart_dir: Path,
     out_dir: Path,
@@ -197,9 +210,11 @@ def compress_cartridge_q4(
     src_bits: int | None = None,
     src_group_size: int | None = None,
     gauge_balance: bool = False,
+    sort_neurons: bool = False,
+    opt_mse: bool = False,
     balance_metric: str = "l2",
 ) -> dict[str, Any]:
-    """Re-quantize a packed .loomcart/ to Q4 safetensors (optionally with exact Kempf-Ness SwiGLU balancing)."""
+    """Re-quantize a packed .loomcart/ (optionally with exact Bal+Sort SwiGLU gauge & Lloyd-Max OptMSE)."""
     src_cart_dir, out_dir = Path(src_cart_dir).expanduser(), Path(out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
     m = json.loads((src_cart_dir / "manifest.json").read_text())
@@ -215,16 +230,25 @@ def compress_cartridge_q4(
     if not prefixes:
         raise ValueError(f"No quantized *_scales tensors found in {src_cart_dir}; cannot re-quantize unquantized cartridge via compress_cartridge_q4")
     handled: set[str] = set()
-    if gauge_balance:
+    if gauge_balance or sort_neurons:
         layer_tags = sorted({p[: -len("_up_proj")] for p in prefixes if p.endswith("_up_proj") and f"{p[: -len('_up_proj')]}_down_proj" in prefixes})
         for tag in layer_tags:
-            pu, pd = f"{tag}_up_proj", f"{tag}_down_proj"
+            pg, pu, pd = f"{tag}_gate_proj", f"{tag}_up_proj", f"{tag}_down_proj"
             fp_u = mx.dequantize(raw[f"{pu}_weight"], raw[f"{pu}_scales"], raw.get(f"{pu}_biases"), group_size=s_gs, bits=s_bits, mode=s_mode)
             fp_d = mx.dequantize(raw[f"{pd}_weight"], raw[f"{pd}_scales"], raw.get(f"{pd}_biases"), group_size=s_gs, bits=s_bits, mode=s_mode)
-            wu_b, wd_b = _gauge_balance_swiglu_mx(fp_u, fp_d, metric=balance_metric)
-            for p_name, fp_bal in ((pu, wu_b), (pd, wd_b)):
-                res = mx.quantize(fp_bal, group_size=group_size, bits=bits, mode="affine")
-                qw, qsc, qbi = (res[0], res[1], res[2]) if len(res) == 3 else (res[0], res[1], None)
+            if sort_neurons and pg in prefixes:
+                fp_g = mx.dequantize(raw[f"{pg}_weight"], raw[f"{pg}_scales"], raw.get(f"{pg}_biases"), group_size=s_gs, bits=s_bits, mode=s_mode)
+                g_np, u_np, d_np = np.asarray(fp_g.astype(mx.float32)), np.asarray(fp_u.astype(mx.float32)), np.asarray(fp_d.astype(mx.float32))
+                tg, tu, td = [], [], []
+                for j in range(g_np.shape[0]):
+                    gj, uj, dj = balsort_swiglu_expert_np(g_np[j], u_np[j], d_np[j], monomial_balance=gauge_balance, sort_neurons=True)
+                    tg.append(gj); tu.append(uj); td.append(dj)
+                triplets = ((pg, mx.array(np.stack(tg)).astype(mx.bfloat16)), (pu, mx.array(np.stack(tu)).astype(mx.bfloat16)), (pd, mx.array(np.stack(td)).astype(mx.bfloat16)))
+            else:
+                wu_b, wd_b = _gauge_balance_swiglu_mx(fp_u, fp_d, metric=balance_metric)
+                triplets = ((pu, wu_b), (pd, wd_b))
+            for p_name, fp_bal in triplets:
+                qw, qsc, qbi = _quantize_mat_mx(fp_bal, bits=bits, group_size=group_size, opt_mse=opt_mse)
                 mx.eval(qw, qsc, *([qbi] if qbi is not None else []))
                 out_tensors[f"{p_name}_weight"], out_tensors[f"{p_name}_scales"] = qw, qsc
                 if qbi is not None:
@@ -234,10 +258,8 @@ def compress_cartridge_q4(
     for p in prefixes:
         if p in handled:
             continue
-        qw, qsc, qbi = _requantize_triplet(
-            raw[f"{p}_weight"], raw[f"{p}_scales"], raw.get(f"{p}_biases"),
-            src_bits=s_bits, src_group_size=s_gs, src_mode=s_mode, dst_bits=bits, dst_group_size=group_size,
-        )
+        fp = mx.dequantize(raw[f"{p}_weight"], raw[f"{p}_scales"], raw.get(f"{p}_biases"), group_size=s_gs, bits=s_bits, mode=s_mode).astype(mx.bfloat16)
+        qw, qsc, qbi = _quantize_mat_mx(fp, bits=bits, group_size=group_size, opt_mse=opt_mse)
         mx.eval(qw, qsc, *([qbi] if qbi is not None else []))
         out_tensors[f"{p}_weight"], out_tensors[f"{p}_scales"] = qw, qsc
         if qbi is not None:
@@ -254,6 +276,8 @@ def compress_cartridge_q4(
         "expert_quantization": {
             "bits": int(bits), "group_size": int(group_size), "mode": "affine",
             **({"gauge_balanced": balance_metric} if gauge_balance else {}),
+            **({"sort_neurons": True} if sort_neurons else {}),
+            **({"opt_mse": True} if opt_mse else {}),
         },
         "files": {"experts.safetensors": {"sha256": sha256_file(sf_path), "bytes": int(sf_path.stat().st_size)}},
     }
