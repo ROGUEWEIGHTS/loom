@@ -37,4 +37,4 @@ Users must comply with each upstream model's license:
      merge, publish, distribute, sublicense, and/or sell copies) subject to retaining the
      above copyright notice and this permission notice, provided "AS IS" without warranty.
    - Self-contained pure-MLX Qwen4 4-Bus LoomCore backbone (zero oMLX / mlx-vlm runtime dependency)
-   - RogueWeights scry (https://github.com/rogueweights/scry, MIT)
+   - RogueWeights scry (https://github.com/rogueweights/scry, Apache-2.0)

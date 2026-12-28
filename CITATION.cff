@@ -8,8 +8,8 @@ authors:
 repository-code: "https://github.com/rogueweights/loom"
 url: "https://rogueweights.com"
 license: Apache-2.0
-version: "0.6.0"
-date-released: "2026-12-27"
+version: "0.7.0"
+date-released: "2026-12-28"
 keywords:
   - language-models
   - mixture-of-experts

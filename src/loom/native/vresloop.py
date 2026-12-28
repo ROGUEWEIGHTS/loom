@@ -1,6 +1,6 @@
 # Depends on: __future__, dataclasses, json, math, pathlib, typing, mlx.core, mlx.nn, loom.native.{adaptive_halt,blocks,bundle,mlx_hooks,router}.
-# Provides: Pure-MLX `LoomVResLoopPlus` runtime (`VResLoopMLXConfig`, `LoomVResLoopMLX`, `KnowledgeCartridgeMLX`, `VResLoopKVCacheMLX`, `load_native_model`, `export_geoq4`, `load_geoq4`) with live `k`-depth knob, zero-FLOP cartridge hot-swap, inline Weber-Fechner cartridge routing, and `canonical_loop_height` adaptive halting.
-"""Pure-MLX LoomVResLoopPlus runtime with live k-knob, cartridge hot-swap, and GeoQ4 export."""
+# Provides: Pure-MLX `LoomVResLoopPlus` (v1.1) & `LoomVResLoopV12` (v1.2 Cartan-Dieudonne Householder) runtime with live `k`-knob, zero-FLOP cartridge hot-swap, pinned+routed inline routing, cached exit-probe adaptive halting, and GeoQ4 export.
+"""Pure-MLX LoomVResLoopPlus / LoomVResLoopV12 runtime with live k-knob, cartridge hot-swap, and GeoQ4 export."""
 
 from __future__ import annotations
 
@@ -14,7 +14,16 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from loom.native.adaptive_halt import AdaptiveHaltConfig, AdaptiveHaltTrace
-from loom.native.blocks import ContractiveGateMLX, RMSNormMLX, SwiGLUMLX, apply_hybrid_rope_mlx, rope_tables_mlx
+from loom.native.blocks import (
+    CartanHouseholderGateMLX,
+    ContractiveGateMLX,
+    KnowledgeCartridgeMLX,
+    RMSNormMLX,
+    SwiGLUMLX,
+    VResLoopKVCacheMLX,
+    apply_hybrid_rope_mlx,
+    rope_tables_mlx,
+)
 from loom.native.bundle import resolve_native_bundle
 from loom.native.mlx_hooks import calibrate_router_mlx, route_loop0_mlx, run_adaptive_core_loop_mlx
 from loom.native.router import NativeCartridgeRouter, NativeRouteDecision
@@ -39,6 +48,8 @@ class VResLoopMLXConfig:
     gated_attn: bool = True
     use_softmax1: bool = True
     use_reset_s1: bool = True
+    use_householder: bool = False
+    n_householder_pairs: int = 1
 
 
 class VResAttentionMLX(nn.Module):
@@ -143,35 +154,6 @@ class VResBlockMLX(nn.Module):
         return x, (v_raw if v0 is None else v0), new_kv
 
 
-class KnowledgeCartridgeMLX(nn.Module):
-    """Zero-FLOP folded SwiGLU Cartridge with RateCappedSparseReader silence gate."""
-
-    def __init__(self, d_model: int, d_ff: int):
-        super().__init__()
-        self.gate_proj = nn.Linear(d_model, d_ff, bias=False)
-        self.up_proj = nn.Linear(d_model, d_ff, bias=False)
-        self.down_proj = nn.Linear(d_ff, d_model, bias=False)
-        self.router = nn.Linear(d_model, 1, bias=True)
-        self.write_s0_s2 = mx.array([0.8, 0.8], dtype=mx.float32)
-
-    def __call__(self, h: mx.array) -> tuple[mx.array, mx.array]:
-        hx = h.astype(self.gate_proj.weight.dtype)
-        g = mx.sigmoid(self.router(hx))
-        y = (g * self.down_proj(nn.silu(self.gate_proj(hx)) * self.up_proj(hx))).astype(h.dtype)
-        return self.write_s0_s2[0].astype(h.dtype) * y, self.write_s0_s2[1].astype(h.dtype) * y
-
-
-class VResLoopKVCacheMLX:
-    """Incremental KV cache supporting live k-loop streaming across prelude, k core loops, and exit."""
-
-    def __init__(self, n_core: int, k_loops: int):
-        self.offset = 0
-        self.k_loops = k_loops
-        self.prelude: list[tuple[mx.array, mx.array] | None] = [None, None]
-        self.core: list[list[tuple[mx.array, mx.array] | None]] = [[None] * n_core for _ in range(k_loops)]
-        self.exit_layers: list[tuple[mx.array, mx.array] | None] = [None, None]
-
-
 class LoomVResLoopMLX(nn.Module):
     """Pure-MLX LoomVResLoopPlus runtime with live k-knob, cartridge hot-swap, routing, and adaptive halt."""
 
@@ -186,9 +168,15 @@ class LoomVResLoopMLX(nn.Module):
         ]
         self.cart_norm = RMSNormMLX(cfg.d_model)
         self.prelude_mix = mx.array(0.05, dtype=mx.float32)
-        self.gate = ContractiveGateMLX(
-            cfg.d_model, g_max=(0.92 if cfg.v11_plus else 0.85), use_reset=(cfg.use_reset_s1 if cfg.v11_plus else False)
-        )
+        g_max = 0.92 if cfg.v11_plus else 0.85
+        if cfg.use_householder:
+            self.gate: nn.Module = CartanHouseholderGateMLX(
+                cfg.d_model, g_max=g_max, n_pairs=cfg.n_householder_pairs,
+            )
+        else:
+            self.gate = ContractiveGateMLX(
+                cfg.d_model, g_max=g_max, use_reset=(cfg.use_reset_s1 if cfg.v11_plus else False),
+            )
         self.exit_layers = [VResBlockMLX(cfg, i + 4, cfg.d_ff, use_v_res=True) for i in range(2)]
         self.final_norm = RMSNormMLX(cfg.d_model)
         self._cartridges: dict[str, KnowledgeCartridgeMLX] = {}
@@ -196,14 +184,17 @@ class LoomVResLoopMLX(nn.Module):
         self._router_tok: Any = None
         self._neutral_hc0: list[mx.array] | None = None
         self._routed_names: tuple[str, ...] | None = None
+        self._cached_adaptive_exit: Any = None
         self.last_halt_trace: AdaptiveHaltTrace | None = None
         self._cos, self._sin = rope_tables_mlx(cfg.max_len, cfg.d_model // cfg.n_heads, cfg.rope_base)
 
     def enable_cartridge_router(
-        self, tok: Any, *, max_active: int = 1, surge_threshold: float = 0.25, secondary_ratio: float = 0.55,
+        self, tok: Any, *, max_active: int = 1, surge_threshold: float = 0.25,
+        secondary_ratio: float = 0.55, pinned: tuple[str, ...] = (),
     ) -> None:
         self._cart_router = NativeCartridgeRouter(
-            max_active=max_active, surge_threshold=surge_threshold, secondary_ratio=secondary_ratio,
+            max_active=max_active, surge_threshold=surge_threshold,
+            secondary_ratio=secondary_ratio, pinned=pinned,
         )
         self._router_tok = tok
         self._neutral_hc0 = calibrate_router_mlx(self._cart_router, self, tok, self._neutral_hc0)
@@ -237,6 +228,13 @@ class LoomVResLoopMLX(nn.Module):
     def list_cartridges(self) -> list[str]:
         return sorted(self._cartridges.keys())
 
+    def _project_logits(self, out: mx.array) -> mx.array:
+        logits = self.embed.as_linear(out) if hasattr(self.embed, "as_linear") else (out @ self.embed.weight.T)
+        if self.cfg.logit_softcap > 0.0:
+            cap = self.cfg.logit_softcap
+            logits = cap * mx.tanh(logits / cap)
+        return logits
+
     def forward_with_taps(
         self, ids: mx.array, k_loops: int | None = None,
         cache: VResLoopKVCacheMLX | None = None, post_norm_delta: mx.array | None = None,
@@ -258,6 +256,7 @@ class LoomVResLoopMLX(nn.Module):
             if (use_router and offset > 0)
             else list(self._cartridges.values())
         )
+        self._cached_adaptive_exit = None
         if adaptive_halt is not None:
             x, v0, self.last_halt_trace = run_adaptive_core_loop_mlx(
                 self, x, x_pre, v0, offset, cache, active_carts, use_router, adaptive_halt,
@@ -284,20 +283,26 @@ class LoomVResLoopMLX(nn.Module):
                 x = self.gate(x, h - x)
         x_core = x
 
-        for ei, layer in enumerate(self.exit_layers):
-            x, v0, new_kv = layer(x, self._cos, self._sin, offset, v0, None if cache is None else cache.exit_layers[ei])
+        cached_exit, self._cached_adaptive_exit = self._cached_adaptive_exit, None
+        if cached_exit is not None:
+            out, logits, exit_kvs = cached_exit
             if cache is not None:
-                cache.exit_layers[ei] = new_kv
-        if cache is not None:
-            cache.offset = offset + int(ids.shape[1])
-
-        out = self.final_norm(x)
-        if post_norm_delta is not None:
-            out = out + post_norm_delta.astype(out.dtype)
-        logits = self.embed.as_linear(out) if hasattr(self.embed, "as_linear") else (out @ self.embed.weight.T)
-        if self.cfg.logit_softcap > 0.0:
-            cap = self.cfg.logit_softcap
-            logits = cap * mx.tanh(logits / cap)
+                cache.exit_layers[:] = exit_kvs
+                cache.offset = offset + int(ids.shape[1])
+            if post_norm_delta is not None:
+                out = out + post_norm_delta.astype(out.dtype)
+                logits = self._project_logits(out)
+        else:
+            for ei, layer in enumerate(self.exit_layers):
+                x, v0, new_kv = layer(x, self._cos, self._sin, offset, v0, None if cache is None else cache.exit_layers[ei])
+                if cache is not None:
+                    cache.exit_layers[ei] = new_kv
+            if cache is not None:
+                cache.offset = offset + int(ids.shape[1])
+            out = self.final_norm(x)
+            if post_norm_delta is not None:
+                out = out + post_norm_delta.astype(out.dtype)
+            logits = self._project_logits(out)
         return logits, {"embed": x0, "post_prelude": x_pre, "post_core": x_core, "post_norm": out}
 
     def __call__(
@@ -307,13 +312,29 @@ class LoomVResLoopMLX(nn.Module):
         return self.forward_with_taps(ids, k_loops=k_loops, cache=cache, adaptive_halt=adaptive_halt)[0]
 
 
-def _cfg_from_json(path: Path | None) -> VResLoopMLXConfig:
+def _cfg_from_dict(d: dict[str, Any]) -> VResLoopMLXConfig:
+    return VResLoopMLXConfig(**{k: d[k] for k in VResLoopMLXConfig.__dataclass_fields__ if k in d})
+
+
+def _infer_cfg_from_raw(raw: dict[str, mx.array]) -> VResLoopMLXConfig:
+    vocab_size, d_model = int(raw["embed.weight"].shape[0]), int(raw["embed.weight"].shape[1])
+    head_dim = int(raw["prelude.0.attn.q_norm.weight"].shape[0])
+    n_heads, n_kv_heads = d_model // head_dim, int(raw["prelude.0.attn.k_proj.weight"].shape[0]) // head_dim
+    core_layers = sum(1 for k in raw if k.startswith("core.") and k.endswith(".attn.q_proj.weight"))
+    d_ff, d_ff_core = int(raw["prelude.0.mlp.gate_proj.weight"].shape[0]), int(raw["core.0.mlp.gate_proj.weight"].shape[0])
+    use_hh = "gate.du_proj.weight" in raw
+    n_pairs = int(raw["gate.du_proj.weight"].shape[0]) // d_model if use_hh else 1
+    return VResLoopMLXConfig(
+        vocab_size=vocab_size, d_model=d_model, n_heads=n_heads, n_kv_heads=n_kv_heads,
+        core_layers=core_layers, d_ff=d_ff, d_ff_core=d_ff_core, use_householder=use_hh, n_householder_pairs=n_pairs,
+    )
+
+
+def _cfg_from_json(path: Path | None, raw: dict[str, mx.array] | None = None) -> VResLoopMLXConfig:
     if path is None or not path.is_file():
-        return VResLoopMLXConfig()
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    d = raw.get("cfg", raw.get("config", raw))
-    fields = {k: d[k] for k in VResLoopMLXConfig.__dataclass_fields__ if k in d}
-    return VResLoopMLXConfig(**fields)
+        return _infer_cfg_from_raw(raw) if raw is not None else VResLoopMLXConfig()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return _cfg_from_dict(data.get("cfg", data.get("config", data)))
 
 
 def _geoq4_predicate(path: str, module: nn.Module) -> bool:
@@ -341,7 +362,7 @@ def export_geoq4(model: LoomVResLoopMLX, out_dir: Path | str, group_size: int = 
 def load_geoq4(geoq4_dir: Path | str) -> LoomVResLoopMLX:
     d = Path(geoq4_dir)
     meta = json.loads((d / "config_geoq4.json").read_text(encoding="utf-8"))
-    model = LoomVResLoopMLX(VResLoopMLXConfig(**meta["cfg"]))
+    model = LoomVResLoopMLX(_cfg_from_dict(meta["cfg"]))
     q = meta["geoq4"]
     nn.quantize(model, group_size=int(q["group_size"]), bits=int(q["bits"]), class_predicate=_geoq4_predicate)
     model.load_weights(list(mx.load(str(d / "weights_geoq4.safetensors")).items()), strict=True)
@@ -352,14 +373,13 @@ def load_geoq4(geoq4_dir: Path | str) -> LoomVResLoopMLX:
 def load_native_model(
     model_path: Path | str, *, precision: str = "fp32", use_geoq4: bool = False, cfg: VResLoopMLXConfig | None = None,
 ) -> LoomVResLoopMLX:
-    """Load a LoomVResLoopPlus release bundle dir, GeoQ4 dir, or raw FP32/BF16 `.safetensors`."""
+    """Load a LoomVResLoopPlus / LoomVResLoopV12 bundle dir, GeoQ4 dir, or raw FP32/BF16 `.safetensors`."""
     info = resolve_native_bundle(Path(model_path), use_geoq4=use_geoq4)
     w_path: Path = info["weights_path"]
     if info["is_geoq4"]:
         return load_geoq4(w_path)
-    eff_cfg = cfg if cfg is not None else _cfg_from_json(info["config_path"])
-    model = LoomVResLoopMLX(eff_cfg)
     raw = mx.load(str(w_path))
+    model = LoomVResLoopMLX(cfg if cfg is not None else _cfg_from_json(info["config_path"], raw=raw))
     cast_dt = {"fp32": mx.float32, "bf16": mx.bfloat16, "fp16": mx.float16}[precision]
     weights = []
     for k, v in raw.items():

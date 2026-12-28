@@ -77,11 +77,11 @@ loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit --manifest pharma_397
 loom compat
 loom compat --stack cart_a.loomcart cart_b.loomcart
 
-# 5. Pull & run our custom looped Loom-Core-150M-v1 + 7 folded SwiGLU cartridges (0 extra layers)
-loom pull --model Loom-Core-150M-v1               # Full FP32 + GeoQ4 + 7 FP32 carts (add --geoq4 for <200 MB edge)
-loom native inspect Loom-Core-150M-v1 --verify    # SHA-256 verification
-loom native console --mount-all --adaptive-halt   # Interactive REPL (/k 2..16, /adaptive on|off, /mount)
-loom native generate --pull --mount-all --adaptive-halt --json --prompt "The Welsh word for river is"
+# 5. Pull & run our custom looped Loom-Core-350M-v1.2 + 5 folded FP32 cartridges (incl. chat_instruct; also supports --model 150m)
+loom pull --model Loom-Core-350M-v1.2               # Full FP32 + 249 MB GeoQ4 + 5 FP32 carts (add --geoq4 for compact download)
+loom native inspect Loom-Core-350M-v1.2 --verify    # SHA-256 verification
+loom native console --mount-all --chat --adaptive-halt --geoq4  # 165+ tok/s chat with cached dynamic looping & auto-routed carts
+loom native generate --pull --mount-all --chat --adaptive-halt --json --prompt "Write a PyTorch RMSNorm module."
 ```
 
 ## Honest Operating Limits & Truthfulness Rules

@@ -1,10 +1,16 @@
 # Depends on: __future__, loom.native.{adaptive_halt,bundle,router}.
-# Provides: Public pure-CPU exports for RogueWeights custom looped Core OS (`LoomVResLoopPlus` / `Loom-Core-150M`) bundles, Weber-Fechner 3D SwiGLU cartridge routing, and canonical-loop-height adaptive early halting.
-"""Custom looped Core OS (`LoomVResLoopPlus`) runtime, cartridge routing, and adaptive halting."""
+# Provides: Public pure-CPU exports for RogueWeights custom looped Core OS (`LoomVResLoopPlus` / `LoomVResLoopV12`) bundles, Weber-Fechner 3D SwiGLU cartridge routing (with pinned drivers), and adaptive early halting.
+"""Custom looped Core OS (`LoomVResLoopPlus` / `LoomVResLoopV12`) runtime, cartridge routing, and adaptive halting."""
 
 from __future__ import annotations
 
-from loom.native.adaptive_halt import AdaptiveHaltConfig, AdaptiveHaltTrace, check_single_token_halt, vectorized_halt_step
+from loom.native.adaptive_halt import (
+    AdaptiveHaltConfig,
+    AdaptiveHaltTrace,
+    check_confidence_halt_step,
+    check_single_token_halt,
+    vectorized_halt_step,
+)
 from loom.native.bundle import (
     DEFAULT_HF_NATIVE_REPO,
     NATIVE_MODEL_ALIASES,
@@ -37,6 +43,7 @@ __all__ = [
     "NATIVE_SCHEMA_VERSION",
     "NativeCartridgeRouter",
     "NativeRouteDecision",
+    "check_confidence_halt_step",
     "check_single_token_halt",
     "default_native_model_dir",
     "discover_native_cartridges",

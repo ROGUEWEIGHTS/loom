@@ -100,11 +100,13 @@ class NativeCartridgeRouter:
         surge_threshold: float = 0.25,
         secondary_ratio: float = 0.55,
         probes: Sequence[str] = DEFAULT_NEUTRAL_PROBES,
+        pinned: Sequence[str] = (),
     ) -> None:
         self.max_active = max(1, int(max_active))
         self.surge_threshold = float(surge_threshold)
         self.secondary_ratio = float(secondary_ratio)
         self.probes = tuple(probes)
+        self.pinned: set[str] = set(pinned)
         self.baselines: dict[str, CartridgeEnergyBaseline] = {}
         self.last_decision: NativeRouteDecision | None = None
 
@@ -114,16 +116,22 @@ class NativeCartridgeRouter:
         return base
 
     def route_from_energies(self, energies_by_name: Mapping[str, np.ndarray]) -> NativeRouteDecision:
-        """Score loop-0 write energies against calibrated neutral baselines and choose active cartridges."""
+        """Score loop-0 write energies against calibrated neutral baselines, preserving pinned drivers."""
+        pinned_present = tuple(n for n in sorted(self.pinned) if n in energies_by_name)
         scores: dict[str, float] = {}
+        routable: dict[str, float] = {}
         for name, en in energies_by_name.items():
             base = self.baselines.get(name, CartridgeEnergyBaseline(mean=1.0, p95=0.0))
-            scores[name] = score_energy_surge(en, base)
-        dec = select_active_cartridges(
-            scores,
+            sc = score_energy_surge(en, base)
+            scores[name] = round(sc, 4)
+            if name not in self.pinned:
+                routable[name] = sc
+        sub = select_active_cartridges(
+            routable,
             max_active=self.max_active,
             surge_threshold=self.surge_threshold,
             secondary_ratio=self.secondary_ratio,
         )
+        dec = NativeRouteDecision(active_names=pinned_present + sub.active_names, scores=scores)
         self.last_decision = dec
         return dec

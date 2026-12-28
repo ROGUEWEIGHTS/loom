@@ -1,6 +1,6 @@
 # Depends on: __future__, typing, numpy, mlx.core, loom.native.{adaptive_halt,router}.
-# Provides: Pure-MLX runtime hooks connecting `LoomVResLoopMLX` to `NativeCartridgeRouter` (`calibrate_router_mlx`, `route_loop0_mlx`) and `canonical_loop_height` early halting (`run_adaptive_core_loop_mlx`) while keeping `router.py` and `adaptive_halt.py` strictly pure-CPU.
-"""MLX runtime hooks for native cartridge routing and canonical-loop-height adaptive halting."""
+# Provides: Pure-MLX runtime hooks connecting `LoomVResLoopMLX` to `NativeCartridgeRouter` (`calibrate_router_mlx`, `route_loop0_mlx`) and cached exit-probe / canonical-loop-height adaptive halting (`run_adaptive_core_loop_mlx`) while keeping `router.py` and `adaptive_halt.py` strictly pure-CPU.
+"""MLX runtime hooks for native cartridge routing and cached dynamic-loop adaptive halting."""
 
 from __future__ import annotations
 
@@ -9,7 +9,13 @@ from typing import Any, Mapping
 import mlx.core as mx
 import numpy as np
 
-from loom.native.adaptive_halt import AdaptiveHaltConfig, AdaptiveHaltTrace, check_single_token_halt, vectorized_halt_step
+from loom.native.adaptive_halt import (
+    AdaptiveHaltConfig,
+    AdaptiveHaltTrace,
+    check_confidence_halt_step,
+    check_single_token_halt,
+    vectorized_halt_step,
+)
 from loom.native.router import NativeCartridgeRouter, NativeRouteDecision
 
 
@@ -75,6 +81,30 @@ def route_loop0_mlx(
     return dec, ys
 
 
+def _exit_probe_top1_pmax(
+    model: Any, x: mx.array, v0: mx.array | None, offset: int, cache: Any, rot_mx: mx.array | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, tuple[mx.array, mx.array, list[Any]]]:
+    """Read-only exit probe returning `(top1_ids, pmax, rot_arr, (out, logits, exit_kvs))` in one sync."""
+    y, v_cur, exit_kvs = x, v0, []
+    for ei, layer in enumerate(model.exit_layers):
+        y, v_cur, new_kv = layer(
+            y, model._cos, model._sin, offset, v_cur, None if cache is None else cache.exit_layers[ei],
+        )
+        exit_kvs.append(new_kv)
+    out = model.final_norm(y)
+    logits = model._project_logits(out)
+    lg = logits.astype(mx.float32)
+    top1, pmax = mx.argmax(lg, axis=-1), mx.max(mx.softmax(lg, axis=-1), axis=-1)
+    mx.eval(top1, pmax, rot_mx) if rot_mx is not None else mx.eval(top1, pmax)
+    rot_arr = None if rot_mx is None else np.asarray(rot_mx, dtype=np.float64).reshape(-1)
+    return (
+        np.asarray(top1, dtype=np.int64).reshape(-1),
+        np.asarray(pmax, dtype=np.float64).reshape(-1),
+        rot_arr,
+        (out, logits, exit_kvs),
+    )
+
+
 def _carry_halted_kv(cache: Any, li_src: int, k_max: int, n_new: int) -> None:
     if cache is None:
         return
@@ -107,7 +137,7 @@ def run_adaptive_core_loop_mlx(
     use_router: bool,
     cfg: AdaptiveHaltConfig,
 ) -> tuple[mx.array, mx.array | None, AdaptiveHaltTrace]:
-    """Run LoomVResLoopMLX core with per-token canonical_loop_height early halting."""
+    """Run LoomVResLoopMLX core with per-token adaptive early halting (canonical, self_confidence, hybrid)."""
     b, t_q, d_model = int(x.shape[0]), int(x.shape[1]), int(x.shape[2])
     n_tok = b * t_q
     k_max = cfg.k_max if cache is None else min(cfg.k_max, len(cache.core))
@@ -119,6 +149,13 @@ def run_adaptive_core_loop_mlx(
     halt_loops = np.full(n_tok, k_max, dtype=np.int32)
     halt_rel = np.ones(n_tok, dtype=np.float64)
     halt_gamma = np.ones(n_tok, dtype=np.float64)
+    halt_rot = np.zeros(n_tok, dtype=np.float64)
+    has_rot = False
+    use_conf = cfg.halt_mode in ("self_confidence", "hybrid")
+    use_canon = cfg.halt_mode in ("canonical", "hybrid")
+    prev_top1: np.ndarray | None = None
+    stable_counts = np.zeros(n_tok, dtype=np.int32)
+    cached_exit: tuple[mx.array, mx.array, list[Any]] | None = None
 
     for li in range(k_max):
         h = x + model.prelude_mix * (x_pre - x)
@@ -139,44 +176,82 @@ def run_adaptive_core_loop_mlx(
                 c0, c2 = cart(hc)
                 h = h + 0.5 * (c0 + c2)
         x_next = model.gate(x, h - x)
+        rot_mx = getattr(model.gate, "last_token_rot_angle", None)
 
         if np.any(halted):
             x = mx.where(mx.array(halted.reshape(b, t_q, 1)), x, x_next)
         else:
             x = x_next
 
-        if li + 1 < k_min:
-            traj_mx.append(x)
+        k_now = li + 1
+        conf_sh = np.zeros(n_tok, dtype=bool)
+        rot_arr: np.ndarray | None = None
+        cached_exit = None
+        if use_conf and (k_now >= max(1, k_min - cfg.stable_steps + 1)):
+            probe_rot = rot_mx if (not use_canon and k_now >= k_min) else None
+            top1_now, pmax_now, rot_arr, cached_exit = _exit_probe_top1_pmax(
+                model, x, v0, offset, cache, rot_mx=probe_rot,
+            )
+            if rot_arr is not None:
+                has_rot = True
+            conf_sh, stable_counts = check_confidence_halt_step(
+                top1_now, pmax_now, prev_top1, stable_counts, cfg, k_cur=k_now,
+            )
+            prev_top1 = top1_now
+
+        if k_now < k_min:
+            if use_canon:
+                traj_mx.append(x)
             continue
 
-        if traj_mx:
-            traj_mx.append(x)
-            mx.eval(*traj_mx)
-            for st in traj_mx:
-                traj_hist.append(np.asarray(st, dtype=np.float32).reshape(n_tok, d_model))
-            traj_mx.clear()
+        if use_canon:
+            if traj_mx:
+                traj_mx.append(x)
+                mx.eval(*([*traj_mx, rot_mx] if rot_mx is not None else traj_mx))
+                for st in traj_mx:
+                    traj_hist.append(np.asarray(st, dtype=np.float32).reshape(n_tok, d_model))
+                traj_mx.clear()
+            else:
+                mx.eval(x, rot_mx) if rot_mx is not None else mx.eval(x)
+                traj_hist.append(np.asarray(x, dtype=np.float32).reshape(n_tok, d_model))
+            if rot_mx is not None:
+                has_rot = True
+                rot_arr = np.asarray(rot_mx, dtype=np.float64).reshape(n_tok)
+            stacked = np.stack(traj_hist, axis=0)
+            if n_tok == 1:
+                sh, r_now, g_now = check_single_token_halt(
+                    stacked[:, 0, :], cfg, rot_angle=(float(rot_arr[0]) if rot_arr is not None else None),
+                )
+                canon_sh = np.array([sh], dtype=bool)
+                rel_arr, gam_arr = np.array([r_now], dtype=np.float64), np.array([g_now], dtype=np.float64)
+            else:
+                canon_sh, rel_arr, gam_arr = vectorized_halt_step(stacked, cfg, rot_angles=rot_arr)
         else:
-            mx.eval(x)
-            traj_hist.append(np.asarray(x, dtype=np.float32).reshape(n_tok, d_model))
+            if rot_arr is None and rot_mx is not None:
+                mx.eval(rot_mx)
+                has_rot = True
+                rot_arr = np.asarray(rot_mx, dtype=np.float64).reshape(n_tok)
+            canon_sh = np.zeros(n_tok, dtype=bool)
+            rel_arr, gam_arr = np.ones(n_tok, dtype=np.float64), np.ones(n_tok, dtype=np.float64)
 
-        stacked = np.stack(traj_hist, axis=0)
-        if n_tok == 1:
-            sh, r_now, g_now = check_single_token_halt(stacked[:, 0, :], cfg)
-            newly = np.array([sh and not halted[0]], dtype=bool)
-            rel_arr, gam_arr = np.array([r_now], dtype=np.float64), np.array([g_now], dtype=np.float64)
-        else:
-            sh_arr, rel_arr, gam_arr = vectorized_halt_step(stacked, cfg)
-            newly = sh_arr & (~halted)
+        sh_arr = (canon_sh | conf_sh) if cfg.halt_mode == "hybrid" else (conf_sh if cfg.halt_mode == "self_confidence" else canon_sh)
+        if cfg.max_rot_angle is not None and rot_arr is not None:
+            sh_arr = sh_arr & (rot_arr <= cfg.max_rot_angle)
+        newly = sh_arr & (~halted)
 
         if np.any(newly):
             halted[newly] = True
-            halt_loops[newly] = li + 1
+            halt_loops[newly] = k_now
             halt_rel[newly] = rel_arr[newly]
             halt_gamma[newly] = gam_arr[newly]
+            if rot_arr is not None:
+                halt_rot[newly] = rot_arr[newly]
         still = ~halted
         if np.any(still):
             halt_rel[still] = rel_arr[still]
             halt_gamma[still] = gam_arr[still]
+            if rot_arr is not None:
+                halt_rot[still] = rot_arr[still]
 
         if bool(np.all(halted)):
             _carry_halted_kv(cache, li, k_max, t_q)
@@ -189,5 +264,7 @@ def run_adaptive_core_loop_mlx(
         per_token_loops=tuple(int(v) for v in halt_loops),
         per_token_rel_dist=tuple(round(float(v), 5) for v in halt_rel),
         per_token_gamma=tuple(round(float(v), 5) for v in halt_gamma),
+        per_token_rot_angle=(tuple(round(float(v), 5) for v in halt_rot) if has_rot else ()),
     )
+    model._cached_adaptive_exit = cached_exit
     return x, v0, trace

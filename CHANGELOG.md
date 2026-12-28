@@ -2,6 +2,18 @@
 
 All notable changes to `rogueweights-loom` are documented in this file.
 
+## [0.7.0] — 2026-12-28
+
+### Added
+- **Loom-Core `v1.2` (`LoomVResLoopV12` / `Loom-Core-350M-v1.2`) Runtime & Aliases:** Added pure-MLX `CartanHouseholderGateMLX` (Option-B Cartan–Dieudonné KM-Householder `SO(d)` reflection pairs) in `loom.native.{blocks,vresloop}`, auto-inference of `v1.1`/`v1.2` safetensors configs, forward-compatible `GeoQ4` loading, and `Loom-Core-350M-v1.2` (`350m`, `v1.2`) aliases in `loom.native.bundle` (`6.67` val PPL, `100/100/100%` unseen `1–3`-hop & copy flat to `k=16` (`68L`), `62.1×` Split-RAM, `0/192` dead heads, `249 MB` `GeoQ4`).
+- **Cached Exit-Probe Dynamic Looping (`self_confidence` / `hybrid`) & `--chat` Pinned Routing:** Upgraded `loom.native.{adaptive_halt,mlx_hooks,router,cli}` with cached exit-probe logits (`2.0–2.5×` `GeoQ4` speedup → `165–172 tok/s`, `<1e-5` parity), pinned driver routing (`--pin` / `--chat` auto-pinning `chat_instruct` alongside routed domain cartridges), repetition penalty (`--rep-penalty`), and `/history` + `/clear` console commands.
+- **Live X-Ray Co-Processor Terminal Demo (`loom demo coprocessor`):** Added human-paced side-by-side X-Ray terminal showdown (`--preset tiny|headline|397b [--mock]`) showing Host vs. Random Control vs. LoomCore live token-by-token.
+- **Grassmannian Polar Regulator & Remote HTTP FD Fix:** Added `normalize_mode="grassmann_polar"` in `loom.scry_moe.regulator` (eliminating 397B massive-activation outlier collapse: `0.0198 → 0.7999`) and bounded keep-alive connection pooling in `loom.pack.remote_http` (fixing macOS 256-FD exhaustion).
+
+### Changed
+- **Default native model updated to `Loom-Core-350M-v1.2`** (`Loom-Core-150M-v1` remains supported via `--model 150m`).
+- **Updated `NOTICE`** to reflect `rogueweights/scry`'s move to Apache-2.0.
+
 ## [0.6.0] — 2026-12-27
 
 ### Added

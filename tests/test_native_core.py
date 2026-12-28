@@ -18,6 +18,7 @@ from loom.native import (
     AdaptiveHaltConfig,
     CartridgeEnergyBaseline,
     NativeCartridgeRouter,
+    check_confidence_halt_step,
     check_single_token_halt,
     default_native_model_dir,
     discover_native_cartridges,
@@ -57,6 +58,23 @@ class TestNativeCorePureCPU(unittest.TestCase):
         dec = r.route_from_energies({"welsh": genuine, "tarot": spurious})
         self.assertEqual(dec.active_names, ("welsh",))
         self.assertEqual(select_active_cartridges({"a": 0.05, "b": 0.10}, surge_threshold=0.25).active_names, ())
+
+        # Pinned driver (e.g. chat_instruct) stays always-active alongside routed domain cart
+        rp = NativeCartridgeRouter(max_active=1, surge_threshold=0.25, pinned=("chat_instruct",))
+        rp.baselines["chat_instruct"] = CartridgeEnergyBaseline(mean=2.0, p95=6.0)
+        rp.baselines["welsh"] = CartridgeEnergyBaseline(mean=2.4, p95=9.8)
+        rp.baselines["tarot"] = CartridgeEnergyBaseline(mean=2.0, p95=6.0)
+        dec_pin = rp.route_from_energies({"chat_instruct": spurious, "welsh": genuine, "tarot": spurious})
+        self.assertEqual(dec_pin.active_names, ("chat_instruct", "welsh"))
+
+    def test_self_confidence_halt_step(self) -> None:
+        cfg = AdaptiveHaltConfig(k_min=2, k_max=6, halt_mode="self_confidence", pmax_thr=0.5, stable_steps=2)
+        counts = np.zeros(2, dtype=np.int32)
+        sh1, counts = check_confidence_halt_step(np.array([10, 20]), np.array([0.8, 0.9]), None, counts, cfg, k_cur=1)
+        self.assertEqual(list(sh1), [False, False])
+        sh2, counts = check_confidence_halt_step(np.array([10, 21]), np.array([0.8, 0.9]), np.array([10, 20]), counts, cfg, k_cur=2)
+        self.assertEqual(list(sh2), [True, False])
+        self.assertEqual(list(counts), [2, 1])
 
     def test_canonical_loop_height_adaptive_halt(self) -> None:
         cfg = AdaptiveHaltConfig(k_min=2, k_max=8, halt_rel_tol=0.06)
@@ -109,26 +127,31 @@ class TestNativeCorePureCPU(unittest.TestCase):
             # `loom native inspect --verify` must fail closed if manifest.json is missing
             (root / "manifest.json").unlink()
             from loom.native.cli import _cmd_native_inspect
-            ns_insp = build_parser().parse_args(["native", "inspect", "--model", str(root), "--verify"])
+            ns_insp = build_parser().parse_args(["native", "inspect", str(root), "--verify"])
             with self.assertRaises(FileNotFoundError):
                 _cmd_native_inspect(ns_insp)
 
         ap = build_parser()
-        ns = ap.parse_args(["native", "generate", "--pull", "--json", "--prompt", "Hello", "--adaptive-halt", "--mount-all"])
+        ns = ap.parse_args(["native", "generate", "--pull", "--json", "--prompt", "Hello", "--adaptive-halt", "--mount-all", "--chat"])
         self.assertEqual(ns.native_cmd, "generate")
-        self.assertEqual(ns.model, "Loom-Core-150M-v1")
+        self.assertEqual(ns.model, "Loom-Core-350M-v1.2")
+        self.assertEqual(ns.halt_mode, "self_confidence")
         self.assertTrue(ns.pull)
         self.assertTrue(ns.json)
         self.assertTrue(ns.adaptive_halt)
         self.assertTrue(ns.mount_all)
+        self.assertTrue(ns.chat)
         self.assertAlmostEqual(ns.surge_threshold, 0.25)
 
-        ns_pull = ap.parse_args(["pull", "--model", "Loom-Core-150M-v1", "--geoq4", "--json"])
-        self.assertEqual(ns_pull.model, "Loom-Core-150M-v1")
+        ns_pull = ap.parse_args(["pull", "--model", "Loom-Core-350M-v1.2", "--geoq4", "--json"])
+        self.assertEqual(ns_pull.model, "Loom-Core-350M-v1.2")
         self.assertTrue(ns_pull.geoq4)
         self.assertTrue(ns_pull.json)
 
     def test_pull_native_model_aliases_and_geoq4_sha_verification(self) -> None:
+        self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.2"), ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"))
+        self.assertEqual(resolve_native_model_spec("350m"), ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"))
+        self.assertEqual(resolve_native_model_spec("v1.2"), ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"))
         self.assertEqual(resolve_native_model_spec("Loom-Core-150M-v1"), ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"))
         self.assertEqual(resolve_native_model_spec("150m"), ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"))
         self.assertEqual(resolve_native_model_spec("CustomOrg/My-Loop-150M"), ("My-Loop-150M", "CustomOrg/My-Loop-150M"))

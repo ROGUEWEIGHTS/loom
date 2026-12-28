@@ -6,7 +6,7 @@ Loom separates a large Mixture-of-Experts model into its tiny **Reasoning OS (`2
 
 > **Pointing an AI agent at this repo?** Have it read **[llms.txt](llms.txt)** for a concise capability brief, differentiation vs. RAG/LoRA, and copy-paste CLI recipes.
 
-[![Release](https://img.shields.io/badge/Release-v0.6.0-10b981.svg)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.7.0-10b981.svg)](pyproject.toml)
 [![CI](https://github.com/rogueweights/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/rogueweights/loom/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
@@ -119,18 +119,18 @@ loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit \
   --manifest pharma_397b.json --out-dir pharma_397b.loomcart
 ```
 
-### Mode D — Pull & Run Our Custom Looped `Loom-Core-150M-v1` + 7 Folded SwiGLU Cartridges
+### Mode D — Pull & Run Our Custom Looped `Loom-Core-350M-v1.2` + 5 Folded Cartridges (incl. `chat_instruct`)
 ```bash
-# Humans: 2-command pull + interactive console (full FP32; add --geoq4 for 100 MiB edge)
-loom pull --model Loom-Core-150M-v1
-loom native console --mount-all --adaptive-halt
+# Pull & launch interactive chat (auto-pins chat_instruct + auto-routes 4 domain cartridges; add --geoq4 for 249 MB @ 165+ tok/s)
+loom pull --model Loom-Core-350M-v1.2
+loom native console --mount-all --chat --adaptive-halt --geoq4
 
 # Agents / scripts: 1-command auto-pull + structured JSON output
-loom native generate --pull --mount-all --adaptive-halt --json \
-  --prompt "The Welsh word for river is"
+loom native generate --pull --mount-all --chat --adaptive-halt --json \
+  --prompt "Write a PyTorch RMSNorm module."
 
-# Verify bundle SHA-256 & inspect multi-cartridge stackability
-loom native inspect Loom-Core-150M-v1 --verify
+# Verify bundle SHA-256 & inspect multi-cartridge stackability (Loom-Core-150M-v1 also supported via --model 150m)
+loom native inspect Loom-Core-350M-v1.2 --verify
 loom compat --stack /path/to/cart_a.loomcart /path/to/cart_b.loomcart
 ```
 
