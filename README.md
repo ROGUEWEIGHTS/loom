@@ -69,9 +69,16 @@ pip install -e ".[mlx]"
 python -m unittest discover -s tests -v
 ```
 
-### Mode A — Pull Prebuilt Assets & Chat in 2 Minutes
+### Mode A — Pull Prebuilt Assets, Run the Live X-Ray Demo & Chat in 2 Minutes
 ```bash
 loom pull --host qwen35_4b --bundle scry
+
+# Run the live human-paced Co-Processor X-Ray Showdown (Host fails -> Disjoint Ctrl fails -> LoomCore wins)
+loom demo coprocessor --preset tiny      # 4B Host + 2.84 GB 35B Core OS
+loom demo coprocessor --preset headline  # Zero-Key 4B Host + 5.52 GB 397B Core OS (2.5% of 224 GB)
+loom demo coprocessor --preset 397b --mock  # Zero-GPU preview anywhere on CPU
+
+# Or serve behind an OpenAI-compatible API
 loom serve --coprocessor --host qwen35_4b --port 8790
 loom chat --url http://127.0.0.1:8790
 ```

@@ -75,20 +75,12 @@ def _cmd_list(args: argparse.Namespace) -> None:
 
 def _cmd_extract_core(args: argparse.Namespace) -> None:
     from loom.pack.streamer_io import extract_loomcore
-
-    man = extract_loomcore(args.donor_dir, args.out_dir, donor_id=args.donor_id)
-    print(json.dumps(man, indent=2))
+    print(json.dumps(extract_loomcore(args.donor_dir, args.out_dir, donor_id=args.donor_id), indent=2))
 
 
 def _cmd_scan_atlas(args: argparse.Namespace) -> None:
     from loom.scry_moe.atlas import extract_static_moe_atlas
-
-    meta = extract_static_moe_atlas(
-        args.donor_dir, args.out_dir,
-        layer_start=args.layer_start, layer_end=args.layer_end,
-        rank=args.rank, core_dir=args.core_dir,
-    )
-    print(json.dumps(meta, indent=2))
+    print(json.dumps(extract_static_moe_atlas(args.donor_dir, args.out_dir, layer_start=args.layer_start, layer_end=args.layer_end, rank=args.rank, core_dir=args.core_dir), indent=2))
 
 
 def _cmd_discover_base_glue(args: argparse.Namespace) -> None:
@@ -378,6 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     from loom.pack.fast_pack import add_v03_pack_subcommands
     from loom.pack.remote_stream import add_remote_stream_subcommands
     from loom.runtime.compat import add_compat_subcommand
+    from loom.runtime.demo_coprocessor import add_demo_subcommands
     from loom.runtime.hub import add_pull_subcommand
     from loom.runtime.serve import add_serve_subcommands
 
@@ -387,6 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_serve_subcommands(sub)
     add_compat_subcommand(sub)
     add_native_subcommands(sub)
+    add_demo_subcommands(sub)
     return ap
 
 

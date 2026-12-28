@@ -80,6 +80,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "native/cli.py",
             "runtime/auto_pager.py", "runtime/cli_generate.py", "runtime/coprocessor.py",
             "runtime/dark_layer_rescue.py", "runtime/deepseek_v41_engine.py",
+            "runtime/demo_backend_397b.py", "runtime/demo_backends.py",
             "runtime/dory2_coprocessor.py", "runtime/equivariant_bsd_gate.py",
             "runtime/native_backend.py", "runtime/quotient_routing.py",
             "runtime/qwen35_engine.py", "runtime/qwen35_streamer.py",
