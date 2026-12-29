@@ -366,6 +366,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verify-sha", action="store_true")
     p.set_defaults(func=_cmd_console)
 
+    from loom.drivers.cli import add_driver_subcommands
     from loom.native.cli import add_native_subcommands
     from loom.pack.fast_pack import add_v03_pack_subcommands
     from loom.pack.remote_stream import add_remote_stream_subcommands
@@ -380,6 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_serve_subcommands(sub)
     add_compat_subcommand(sub)
     add_native_subcommands(sub)
+    add_driver_subcommands(sub)
     add_demo_subcommands(sub)
     return ap
 

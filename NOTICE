@@ -38,3 +38,13 @@ Users must comply with each upstream model's license:
      above copyright notice and this permission notice, provided "AS IS" without warranty.
    - Self-contained pure-MLX Qwen4 4-Bus LoomCore backbone (zero oMLX / mlx-vlm runtime dependency)
    - RogueWeights scry (https://github.com/rogueweights/scry, Apache-2.0)
+
+4. Triple-Gauge Orthogonal LoopRes Drivers (Noema-Riemann-27B & Clean-5-27B)
+   - Qwen/Qwen3.8-27B (Qwen Team, Alibaba Cloud, Apache-2.0)
+   - sabicap/sabi-noema-1.5 (Apache-2.0, LoopRes R=2 depth-attention router)
+   - WaltonFuture/Qwen3.8-27B-Riemann-8K (Qwen3.8-27B Lean 4 SFT derivative)
+   - Gen-Verse/DiscoveryRSI-27B (Apache-2.0)
+   - ragentile/Jasper-K-27B (Apache-2.0)
+   - baseten/math-adam-qwen38_27b-expert (Qwen3.8-27B GRPO derivative)
+   - Optional external draft (downloaded separately by user via --spec-mode draft):
+     nvidia/Qwen3.5-0.8B-Qwen3.8-27B-Draft (NVIDIA Open Model License Agreement)

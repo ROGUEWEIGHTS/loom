@@ -48,6 +48,11 @@ jobs:
           loom native generate --help
           loom native console --help
           loom native inspect --help
+          loom driver --help
+          loom driver ask --help
+          loom driver chat --help
+          loom driver serve --help
+          loom driver inspect --help
           loom remote-inspect --help
           loom remote-extract-core --help
           loom remote-pack-cart --help

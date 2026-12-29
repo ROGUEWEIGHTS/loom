@@ -69,6 +69,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
 
     def test_pure_cpu_modules_have_no_mlx_or_torch_imports(self):
         mlx_toplevel_allowed = {
+            "drivers/loopres.py", "drivers/mtp.py", "drivers/speculative.py",
             "native/blocks.py", "native/mlx_hooks.py", "native/vresloop.py",
             "pack/quantize.py", "pack/shard_stream.py", "pack/streamer_io.py",
             "runtime/compiler.py", "runtime/console.py", "runtime/dory2_layers.py",
@@ -77,6 +78,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "scry_moe/atlas.py", "scry_moe/manifold.py",
         }
         mlx_lazy_allowed = {
+            "drivers/runner.py",
             "native/cli.py",
             "runtime/auto_pager.py", "runtime/cli_generate.py", "runtime/coprocessor.py",
             "runtime/dark_layer_rescue.py", "runtime/deepseek_v41_engine.py",

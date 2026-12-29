@@ -134,6 +134,22 @@ loom native inspect Loom-Core-350M-v1.2 --verify
 loom compat --stack /path/to/cart_a.loomcart /path/to/cart_b.loomcart
 ```
 
+### Mode E — Run Triple-Gauge Orthogonal LoopRes 27B Drivers (`Noema-Riemann` & `Clean-5`)
+```bash
+# Auto-attaches LoopRes R=2 (96 effective layers, BlockH128 gauge) + bundled 303 MB MTP head (K=2) + <think> budget
+loom driver chat RogueWeights/Noema-Riemann-27B-GeoQ4Mix
+loom driver ask RogueWeights/Clean-5-27B-GeoQ4Mix "Prove that Frobenius cosine is O(D)-invariant."
+
+# OpenAI-compatible local HTTP server (/v1/chat/completions) on port 8795
+loom driver serve RogueWeights/Noema-Riemann-27B-GeoQ4Mix --port 8795
+
+# Optional NVIDIA 0.8B draft accelerator (--spec-mode draft, K=3 -> 36-38 tok/s on math/Lean 4)
+loom driver ask RogueWeights/Clean-5-27B-GeoQ4Mix --spec-mode draft "Prove ..."
+
+# Pure-CPU inspection of LoopRes, BlockH128 gauge, MTP head, and merge audit
+loom driver inspect /path/to/Noema-Riemann-27B-GeoQ4Mix
+```
+
 ---
 
 ## Documentation & Deep Dives
