@@ -6,7 +6,7 @@ Loom separates a large Mixture-of-Experts model into its tiny **Reasoning OS (`2
 
 > **Pointing an AI agent at this repo?** Have it read **[llms.txt](llms.txt)** for a concise capability brief, differentiation vs. RAG/LoRA, and copy-paste CLI recipes.
 
-[![Release](https://img.shields.io/badge/Release-v0.7.0-10b981.svg)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.8.0-10b981.svg)](pyproject.toml)
 [![CI](https://github.com/rogueweights/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/rogueweights/loom/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
@@ -14,6 +14,7 @@ Loom separates a large Mixture-of-Experts model into its tiny **Reasoning OS (`2
 [![scry](https://img.shields.io/badge/Weight%20Scanner-rogueweights%2Fscry-8b5cf6.svg)](https://github.com/rogueweights/scry)
 [![Paper 1](https://img.shields.io/badge/Paper%201-10.5281%2Fzenodo.25643571-0ea5e9.svg)](https://doi.org/10.5281/zenodo.25643571)
 [![Paper 2](https://img.shields.io/badge/Paper%202-10.5281%2Fzenodo.25676413-f97316.svg)](https://doi.org/10.5281/zenodo.25676413)
+[![Paper 4](https://img.shields.io/badge/Paper%204-10.5281%2Fzenodo.25773228-a855f7.svg)](https://doi.org/10.5281/zenodo.25773228)
 
 ---
 
@@ -119,18 +120,18 @@ loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit \
   --manifest pharma_397b.json --out-dir pharma_397b.loomcart
 ```
 
-### Mode D — Pull & Run Our Custom Looped `Loom-Core-350M-v1.2` + 5 Folded Cartridges (incl. `chat_instruct`)
+### Mode D — Pull & Run Our Custom Looped `Loom-Core-350M-v1.4` (`SO(2)` Core) + 5 Folded Cartridges
 ```bash
-# Pull & launch interactive chat (auto-pins chat_instruct + auto-routes 4 domain cartridges; add --geoq4 for 249 MB @ 165+ tok/s)
-loom pull --model Loom-Core-350M-v1.2
+# Pull & launch interactive chat (auto-pins chat_instruct + auto-routes 4 domain cartridges; 319 MB GeoQ4 @ 165-264 tok/s)
+loom pull --model Loom-Core-350M-v1.4
 loom native console --mount-all --chat --adaptive-halt --geoq4
 
-# Agents / scripts: 1-command auto-pull + structured JSON output
-loom native generate --pull --mount-all --chat --adaptive-halt --json \
+# Tune cartridge gain continuously for high-diversity Pareto chat (Paper #4, 0.0=base .. 0.50=Pareto .. 1.0=full)
+loom native generate --pull --mount-all --chat --cart-alpha 0.5 --adaptive-halt --json \
   --prompt "Write a PyTorch RMSNorm module."
 
-# Verify bundle SHA-256 & inspect multi-cartridge stackability (Loom-Core-150M-v1 also supported via --model 150m)
-loom native inspect Loom-Core-350M-v1.2 --verify
+# Verify bundle SHA-256 & inspect multi-cartridge stackability (v1.3, v1.2, and 150M-v1 also supported via --model)
+loom native inspect Loom-Core-350M-v1.4 --verify
 loom compat --stack /path/to/cart_a.loomcart /path/to/cart_b.loomcart
 ```
 
@@ -168,5 +169,6 @@ loom driver inspect /path/to/Noema-Riemann-27B-GeoQ4Mix
 - **Zero-Data Scanner:** [github.com/rogueweights/scry](https://github.com/rogueweights/scry)
 - **Paper #1:** [Reading Circuits from Static Weights](https://doi.org/10.5281/zenodo.25643571)
 - **Paper #2:** [The Hidden Operating System Inside Large Language Models](https://doi.org/10.5281/zenodo.25676413)
+- **Paper #4:** [Reversible Diversity Collapse](https://doi.org/10.5281/zenodo.25773228)
 - **Weights & Showcase:** [huggingface.co/RogueWeights](https://huggingface.co/RogueWeights) · [rogueweights.com](https://rogueweights.com)
 - **License:** Apache-2.0 ([LICENSE](LICENSE)) · Upstream model attributions in [NOTICE](NOTICE)

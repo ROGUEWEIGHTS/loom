@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rogueweights-loom"
-version = "0.7.0"
-description = "Zero-data 3D MoE weight-geometry cartography, Wavefront v2 BF16 extraction, standalone LoomCore OS, custom looped Loom-Core-350M-v1.2 / 150M runtime, and hot-swappable Knowledge Cartridges."
+version = "0.8.0"
+description = "Zero-data 3D MoE weight-geometry cartography, Wavefront v2 BF16 extraction, standalone LoomCore OS, Triple-Gauge LoopRes/MTP drivers, custom looped Loom-Core-350M-v1.4 runtime, and hot-swappable Knowledge Cartridges."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 authors = [{ name = "RogueWeights", email = "ROGUEWEIGHTS@tutamail.com" }]
@@ -45,6 +45,7 @@ Homepage = "https://rogueweights.com"
 Repository = "https://github.com/rogueweights/loom"
 "Paper 1 (scry)" = "https://doi.org/10.5281/zenodo.25643571"
 "Paper 2 (Hidden OS)" = "https://doi.org/10.5281/zenodo.25676413"
+"Paper 4 (Diversity)" = "https://doi.org/10.5281/zenodo.25773228"
 "Hugging Face" = "https://huggingface.co/RogueWeights"
 
 [project.scripts]

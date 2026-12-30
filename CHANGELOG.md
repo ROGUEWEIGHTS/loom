@@ -2,6 +2,17 @@
 
 All notable changes to `rogueweights-loom` are documented in this file.
 
+## [0.8.0] — 2026-12-29
+
+### Added
+- **Triple-Gauge Orthogonal `LoopRes R>=2` + Zero-Replay Speculative Drivers (`loom.drivers`, `loom driver {ask, chat, serve, inspect}`):** Pure-MLX runtime for `BlockH128` Triple-Gauge `GeoQ4Mix` drivers (`RogueWeights/Noema-Riemann-27B-GeoQ4Mix`, `RogueWeights/Clean-5-27B-GeoQ4Mix`) featuring `LoopRes R=2` (96 effective layers), zero-replay hybrid-DeltaNet speculative decoding with bundled `303 MB` MTP head or NVIDIA `0.8B` draft (`31–38 tok/s`), conflict-free orthogonal merging (`orthogonal_merge.py`), and an OpenAI-compatible HTTP server (`loom driver serve`).
+- **Custom Looped `Loom-Core v1.3 / v1.4` (`SO(2)` Pythagorean) Runtime & Diversity Dial (`loom.native`):** Added full pure-MLX support for `LoomVResLoopV13Induct` and `LoomVResLoopV14SO2` (`RogueWeights/Loom-Core-350M-v1.4`, `319.2 MB` exit-protected `GeoQ4` at `264.6 tok/s` `k=2` / `165.6 tok/s` `k=4`, `62.5%` `py4`, `0/192` dead heads), `protect_exit=True` GeoQ4 export, and Paper #4 (`10.5281/zenodo.25773228`) cartridge gain diversity dial (`--cart-alpha` / `/alpha`, `set_cartridge_alpha()`).
+- **Zero-Overhead `Bal+Sort` Gauge & `OptMSE` Affine Packer (`loom.pack.opt_mse`):** Pure-CPU exact SwiGLU & cubic `ReLU²` monomial balancing + scale-sorted neuron permutation (`0.00 ms` runtime overhead) and Lloyd-Max MSE-optimal affine quantization for compact Q2/Q3/2-2-3 `.loomcart/` packing across `35B`, `397B`, `512B`, and `1.1T` MoE donors.
+- **Polynomial Stack Interaction Spectrum & Harder–Narasimhan Redundancy Filtration (`loom.scry_moe.{stack_polynomial,hn_filtration}`):** Pure-CPU multi-cartridge stack diagnostics detecting collective-only subspace crowding and blind redundancy splits.
+
+### Changed
+- **Default native model updated to `Loom-Core-350M-v1.4`** (`Loom-Core-350M-v1.3`, `v1.2`, and `150M-v1` remain available via `--model v1.3|v1.2|150m`).
+
 ## [0.7.0] — 2026-12-28
 
 ### Added
