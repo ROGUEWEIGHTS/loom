@@ -55,7 +55,7 @@ def calibrate_router_mlx(
         seqs: list[np.ndarray] = []
         for hc in hcs:
             c0, c2 = cart(hc)
-            y = 0.5 * (c0 + c2)
+            y = (0.5 * (c0 + c2)).astype(mx.float32)
             en = mx.sqrt(mx.sum(y * y, axis=-1) + 1e-12)[0]
             mx.eval(en)
             seqs.append(np.asarray(en, dtype=np.float32))
@@ -75,7 +75,8 @@ def route_loop0_mlx(
         c0, c2 = cart(hc)
         y = 0.5 * (c0 + c2)
         ys[cname] = y
-        en_mx[cname] = mx.sqrt(mx.sum(y * y, axis=-1) + 1e-12)[0]
+        yf = y.astype(mx.float32)
+        en_mx[cname] = mx.sqrt(mx.sum(yf * yf, axis=-1) + 1e-12)[0]
     mx.eval(*en_mx.values())
     dec = router.route_from_energies({n: np.asarray(v, dtype=np.float32) for n, v in en_mx.items()})
     return dec, ys
@@ -95,8 +96,9 @@ def _exit_probe_top1_pmax(
     logits = model._project_logits(out)
     lg = logits.astype(mx.float32)
     top1, pmax = mx.argmax(lg, axis=-1), mx.max(mx.softmax(lg, axis=-1), axis=-1)
-    mx.eval(top1, pmax, rot_mx) if rot_mx is not None else mx.eval(top1, pmax)
-    rot_arr = None if rot_mx is None else np.asarray(rot_mx, dtype=np.float64).reshape(-1)
+    rot_f = None if rot_mx is None else rot_mx.astype(mx.float32)
+    mx.eval(top1, pmax, rot_f) if rot_f is not None else mx.eval(top1, pmax)
+    rot_arr = None if rot_f is None else np.asarray(rot_f, dtype=np.float64).reshape(-1)
     return (
         np.asarray(top1, dtype=np.int64).reshape(-1),
         np.asarray(pmax, dtype=np.float64).reshape(-1),
@@ -116,13 +118,15 @@ def _carry_halted_kv(cache: Any, li_src: int, k_max: int, n_new: int) -> None:
                 continue
             k_new = src_kv[0][:, :, -n_new:, :]
             v_new = src_kv[1][:, :, -n_new:, :]
+            extra = src_kv[2:] if len(src_kv) > 2 else ()
             dst_kv = cache.core[li_dst][ci]
             if dst_kv is None:
-                cache.core[li_dst][ci] = (k_new, v_new)
+                cache.core[li_dst][ci] = (k_new, v_new, *extra)
             else:
                 cache.core[li_dst][ci] = (
                     mx.concatenate([dst_kv[0], k_new], axis=2),
                     mx.concatenate([dst_kv[1], v_new], axis=2),
+                    *extra,
                 )
 
 
@@ -175,7 +179,11 @@ def run_adaptive_core_loop_mlx(
             for cart in active_carts:
                 c0, c2 = cart(hc)
                 h = h + 0.5 * (c0 + c2)
-        x_next = model.gate(x, h - x)
+        x_next = (
+            model.gate(x, h - x, v0_ref=x_pre)
+            if (getattr(model.cfg, "v13_block_v0", False) or getattr(model.cfg, "use_v14_so2", False))
+            else model.gate(x, h - x)
+        )
         rot_mx = getattr(model.gate, "last_token_rot_angle", None)
 
         if np.any(halted):
@@ -207,16 +215,20 @@ def run_adaptive_core_loop_mlx(
         if use_canon:
             if traj_mx:
                 traj_mx.append(x)
-                mx.eval(*([*traj_mx, rot_mx] if rot_mx is not None else traj_mx))
-                for st in traj_mx:
+                traj_f = [st.astype(mx.float32) for st in traj_mx]
+                rot_f = None if rot_mx is None else rot_mx.astype(mx.float32)
+                mx.eval(*([*traj_f, rot_f] if rot_f is not None else traj_f))
+                for st in traj_f:
                     traj_hist.append(np.asarray(st, dtype=np.float32).reshape(n_tok, d_model))
                 traj_mx.clear()
             else:
-                mx.eval(x, rot_mx) if rot_mx is not None else mx.eval(x)
-                traj_hist.append(np.asarray(x, dtype=np.float32).reshape(n_tok, d_model))
+                xf_st = x.astype(mx.float32)
+                rot_f = None if rot_mx is None else rot_mx.astype(mx.float32)
+                mx.eval(xf_st, rot_f) if rot_f is not None else mx.eval(xf_st)
+                traj_hist.append(np.asarray(xf_st, dtype=np.float32).reshape(n_tok, d_model))
             if rot_mx is not None:
                 has_rot = True
-                rot_arr = np.asarray(rot_mx, dtype=np.float64).reshape(n_tok)
+                rot_arr = np.asarray(rot_mx.astype(mx.float32), dtype=np.float64).reshape(n_tok)
             stacked = np.stack(traj_hist, axis=0)
             if n_tok == 1:
                 sh, r_now, g_now = check_single_token_halt(
@@ -228,9 +240,10 @@ def run_adaptive_core_loop_mlx(
                 canon_sh, rel_arr, gam_arr = vectorized_halt_step(stacked, cfg, rot_angles=rot_arr)
         else:
             if rot_arr is None and rot_mx is not None:
-                mx.eval(rot_mx)
+                rot_f = rot_mx.astype(mx.float32)
+                mx.eval(rot_f)
                 has_rot = True
-                rot_arr = np.asarray(rot_mx, dtype=np.float64).reshape(n_tok)
+                rot_arr = np.asarray(rot_f, dtype=np.float64).reshape(n_tok)
             canon_sh = np.zeros(n_tok, dtype=bool)
             rel_arr, gam_arr = np.ones(n_tok, dtype=np.float64), np.ones(n_tok, dtype=np.float64)
 

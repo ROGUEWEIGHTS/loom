@@ -13,6 +13,10 @@ NATIVE_SCHEMA_VERSION = "1.0"
 DEFAULT_HF_NATIVE_REPO = "RogueWeights/Loom-Core-350M-v1.2"
 
 NATIVE_MODEL_ALIASES: dict[str, tuple[str, str]] = {
+    "loom-core-350m-v1.4": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
+    "v1.4": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
+    "loom-core-350m-v1.3": ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"),
+    "v1.3": ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"),
     "loom-core-350m-v1.2": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
     "loom-core-350m": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
     "flagship-350m": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),

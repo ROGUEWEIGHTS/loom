@@ -143,12 +143,21 @@ class TestNativeCorePureCPU(unittest.TestCase):
         self.assertTrue(ns.chat)
         self.assertAlmostEqual(ns.surge_threshold, 0.25)
 
+        ns_m = ap.parse_args(["native", "generate", "--prompt", "Hi", "--mount", "q_stats_bal", "--mount", "e_rust_bal"])
+        self.assertEqual(ns_m.mount, ["q_stats_bal", "e_rust_bal"])
+        ns_m2 = ap.parse_args(["native", "generate", "--prompt", "Hi", "--mount", "q_stats_bal", "e_rust_bal"])
+        self.assertEqual(ns_m2.mount, ["q_stats_bal", "e_rust_bal"])
+
         ns_pull = ap.parse_args(["pull", "--model", "Loom-Core-350M-v1.2", "--geoq4", "--json"])
         self.assertEqual(ns_pull.model, "Loom-Core-350M-v1.2")
         self.assertTrue(ns_pull.geoq4)
         self.assertTrue(ns_pull.json)
 
     def test_pull_native_model_aliases_and_geoq4_sha_verification(self) -> None:
+        self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.4"), ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"))
+        self.assertEqual(resolve_native_model_spec("v1.4"), ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"))
+        self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.3"), ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"))
+        self.assertEqual(resolve_native_model_spec("v1.3"), ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"))
         self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.2"), ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"))
         self.assertEqual(resolve_native_model_spec("350m"), ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"))
         self.assertEqual(resolve_native_model_spec("v1.2"), ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"))
@@ -186,6 +195,50 @@ class TestNativeCorePureCPU(unittest.TestCase):
                 self.assertEqual(seen_calls[-1]["ignore"], ["weights_fp32.safetensors"])
                 self.assertFalse((dst_q4 / "weights_fp32.safetensors").exists())
                 self.assertTrue((dst_q4 / "geoq4" / "weights_geoq4.safetensors").is_file())
+
+
+class TestNativeV14TinyMLX(unittest.TestCase):
+    def test_v14_so2_kv_cache_adaptive_halt_and_geoq4_roundtrip(self) -> None:
+        try:
+            import mlx.core as mx
+            from loom.native.blocks import VResLoopKVCacheMLX
+            from loom.native.vresloop import LoomVResLoopMLX, VResLoopMLXConfig, export_geoq4, load_geoq4
+        except Exception:
+            self.skipTest("MLX not available")
+        cfg = VResLoopMLXConfig(
+            vocab_size=128, d_model=128, n_heads=4, n_kv_heads=2, core_layers=2,
+            d_ff=256, d_ff_core=256, max_len=64, v13_block_v0=True, n_v13_blocks=2,
+            nope_gram_w=3, use_v14_so2=True,
+        )
+        m = LoomVResLoopMLX(cfg)
+        self.assertAlmostEqual(m.prelude[1].attn.nope_tap.max_gain, 1.0, places=6)
+        m.prelude[1].attn.nope_tap.nope_tap_q = mx.full(m.prelude[1].attn.nope_tap.nope_tap_q.shape, 0.4, dtype=mx.float32)
+        m.prelude[1].attn.nope_tap.nope_tap_k = mx.full(m.prelude[1].attn.nope_tap.nope_tap_k.shape, 0.3, dtype=mx.float32)
+        ids = mx.array([[1, 5, 9, 13, 17, 21]], dtype=mx.int32)
+        with mx.stream(mx.cpu):
+            full = m(ids, k_loops=4)
+            cache = VResLoopKVCacheMLX(n_core=2, k_loops=4)
+            p0 = m(ids[:, :4], k_loops=4, cache=cache)
+            p1 = m(ids[:, 4:5], k_loops=4, cache=cache)
+            p2 = m(ids[:, 5:6], k_loops=4, cache=cache)
+            inc = mx.concatenate([p0, p1, p2], axis=1)
+            mx.eval(full, inc)
+            self.assertLess(float(mx.max(mx.abs(full - inc)).item()), 1e-5)
+
+            ah = AdaptiveHaltConfig(k_min=2, k_max=4, halt_mode="self_confidence", pmax_thr=0.01, stable_steps=1)
+            cache_ah = VResLoopKVCacheMLX(n_core=2, k_loops=4)
+            lg_ah0 = m(ids[:, :4], k_loops=4, cache=cache_ah, adaptive_halt=ah)
+            lg_ah1 = m(ids[:, 4:5], k_loops=4, cache=cache_ah, adaptive_halt=ah)
+            mx.eval(lg_ah0, lg_ah1)
+            self.assertEqual(tuple(lg_ah1.shape), (1, 1, 128))
+
+            with tempfile.TemporaryDirectory() as td:
+                meta = export_geoq4(m, Path(td) / "geoq4")
+                self.assertTrue(meta["geoq4"]["protect_exit"])
+                m2 = load_geoq4(Path(td) / "geoq4")
+                lg_q = m2(ids, k_loops=4)
+                mx.eval(lg_q)
+                self.assertEqual(tuple(lg_q.shape), (1, 6, 128))
 
 
 if __name__ == "__main__":
