@@ -1,4 +1,4 @@
-# Depends on: __future__, loom.scry_moe.{geometry,graph,communities,discovery,sparse_graph}.
+# Depends on: __future__, loom.scry_moe.{geometry,graph,communities,discovery,sparse_graph,stack_polynomial,hn_filtration}.
 # Provides: Pure-CPU public API for zero-data, sparse large-scale, and manifold 3D MoE cartography (scry_moe).
 """Zero-data and manifold 3D weight-geometry MoE cartography (`loom.scry_moe`)."""
 
@@ -70,6 +70,16 @@ from loom.scry_moe.sheaf_cohomology import (
     sheaf_hodge_obstruction,
     subspace_tamagawa_scale,
 )
+from loom.scry_moe.stack_polynomial import (
+    chebyshev_nodes,
+    extract_ordered_stack_spectrum,
+    lagrange_poly_coeffs,
+)
+from loom.scry_moe.hn_filtration import (
+    cayley_expander_generators,
+    compute_hn_maximizer_chain,
+    subspace_redundancy_degree,
+)
 
 __all__ = [
     "auto_label_communities_from_wu",
@@ -78,8 +88,11 @@ __all__ = [
     "bus_compatibility_matrix",
     "cartridge_interference_matrix",
     "cartridge_regulator_matrix",
+    "cayley_expander_generators",
+    "chebyshev_nodes",
     "combine_weighted_expert_maps",
     "compute_content_feed_matrix",
+    "compute_hn_maximizer_chain",
     "compute_manifold_expert_alignment",
     "compute_router_wake_matrix",
     "detect_isogeny_bridges",
@@ -90,10 +103,12 @@ __all__ = [
     "exact_or_subspace_topk_svd_np",
     "expert_3d_sketch",
     "expert_map_overlap",
+    "extract_ordered_stack_spectrum",
     "global_zscore",
     "gram_operator_pair_metrics",
     "graph_hub_features",
     "hodge_h1_hole_fill",
+    "lagrange_poly_coeffs",
     "layerwise_zscore",
     "make_layer_matched_random_control",
     "orthogonal_peel_layer",
@@ -115,6 +130,7 @@ __all__ = [
     "score_unstructured_router_only_baseline",
     "select_adaptive_mass_experts",
     "sheaf_hodge_obstruction",
+    "subspace_redundancy_degree",
     "subspace_tamagawa_scale",
     "select_budgeted_experts",
     "select_layer_kept_mass_floor",
