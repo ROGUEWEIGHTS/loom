@@ -1,5 +1,5 @@
 # Depends on: __future__, hashlib, json, pathlib, typing.
-# Provides: Pure-CPU manifest schema, SHA-256 verification, cartridge discovery, and asset resolution for custom looped `LoomVResLoopPlus` / `LoomVResLoopV12` release bundles (`Loom-Core-350M-v1.2`, `Loom-Core-150M-v1`).
+# Provides: Pure-CPU manifest schema, SHA-256 verification, cartridge discovery, and asset resolution for custom looped `LoomVResLoop` v1.1–v1.4 release bundles (`Loom-Core-350M-v1.4`, `v1.3`, `v1.2`, `150M-v1`).
 """Pure-CPU bundle manifest, SHA-256 verification, and asset discovery for Loom native models."""
 
 from __future__ import annotations
@@ -10,18 +10,18 @@ from pathlib import Path
 from typing import Any
 
 NATIVE_SCHEMA_VERSION = "1.0"
-DEFAULT_HF_NATIVE_REPO = "RogueWeights/Loom-Core-350M-v1.2"
+DEFAULT_HF_NATIVE_REPO = "RogueWeights/Loom-Core-350M-v1.4"
 
 NATIVE_MODEL_ALIASES: dict[str, tuple[str, str]] = {
     "loom-core-350m-v1.4": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
     "v1.4": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
+    "loom-core-350m": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
+    "flagship-350m": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
+    "flagship_350m": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
+    "350m": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
     "loom-core-350m-v1.3": ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"),
     "v1.3": ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"),
     "loom-core-350m-v1.2": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
-    "loom-core-350m": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
-    "flagship-350m": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
-    "flagship_350m": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
-    "350m": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
     "v1.2": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
     "loom-core-150m-v1": ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"),
     "loom-core-150m": ("Loom-Core-150M-v1", "RogueWeights/Loom-Core-150M-v1"),
@@ -54,14 +54,14 @@ def default_native_model_dir(model_ref: str, *, loom_dir: Path | None = None, hf
 
 
 def pull_native_model(
-    model_ref: str = "Loom-Core-350M-v1.2",
+    model_ref: str = "Loom-Core-350M-v1.4",
     *,
     loom_dir: Path | None = None,
     hf_org: str = "RogueWeights",
     geoq4_only: bool = False,
     verify_sha: bool = True,
 ) -> Path:
-    """Download a `loom_native` model bundle (e.g. `Loom-Core-350M-v1.2`) from HF Hub and verify SHA-256."""
+    """Download a `loom_native` model bundle (e.g. `Loom-Core-350M-v1.4`) from HF Hub and verify SHA-256."""
     from huggingface_hub import snapshot_download
 
     _, repo_id = resolve_native_model_spec(model_ref, hf_org=hf_org)

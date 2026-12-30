@@ -342,9 +342,9 @@ def _cmd_pull(args: argparse.Namespace) -> None:
 
 def add_pull_subcommand(sub: Any) -> None:
     """Register `loom pull` on the unified CLI subparser."""
-    p = sub.add_parser("pull", help="Download Loom-Core-350M-v1.2 (--model) or LoomCore/key/cartridge packs from HF Hub")
+    p = sub.add_parser("pull", help="Download Loom-Core-350M-v1.4 (--model) or LoomCore/key/cartridge packs from HF Hub")
     p.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, scry, ai-research, stem-demos, blind, polyglot, chimera, comparators)")
-    p.add_argument("--model", type=str, default=None, help="Pull a standalone custom native model bundle (e.g. Loom-Core-350M-v1.2, 350m, or 150m)")
+    p.add_argument("--model", type=str, default=None, help="Pull a standalone custom native model bundle (e.g. Loom-Core-350M-v1.4, 350m, v1.3, v1.2, or 150m)")
     p.add_argument("--geoq4", action="store_true", help="With --model, download only the compact GeoQ4 weights + cartridges (skip full FP32)")
     p.add_argument("--json", action="store_true", help="Print machine-readable JSON output for agents/scripts")
     p.add_argument("--bundle", default="starter", choices=sorted(BUNDLES))
