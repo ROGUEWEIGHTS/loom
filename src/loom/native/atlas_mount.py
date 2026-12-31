@@ -25,12 +25,6 @@ def wrap_atlas_with_cached_router(atlas_mod: Any, router_cache_path: Path | None
     rc_p = Path(router_cache_path).expanduser()
     if not rc_p.is_file():
         raise FileNotFoundError(f"Router cache not found: {rc_p}")
-    try:
-        from loom.native.open_set_router import ExpertRouteRecord, OpenSetAtlasRouterMLX
-    except ImportError as exc:
-        raise ImportError(
-            f"Cached OpenSetAtlasRouterMLX ({rc_p.name}) requires `rogueweights-scry` (`pip install 'rogueweights-loom[compress]'`)."
-        ) from exc
 
     with np.load(rc_p, allow_pickle=False) as z:
         req = ("bases40", "q_peel16", "inv_chols40", "proj_means40", "p_mus40", "p_sds40", "t_prom16")
@@ -56,8 +50,8 @@ def wrap_atlas_with_cached_router(atlas_mod: Any, router_cache_path: Path | None
 
     if t_prom_arr.size != 1 or not np.isfinite(t_prom_arr[0]):
         raise ValueError(f"Router cache {rc_p.name} has invalid t_prom16")
-    if bases.ndim != 3 or bases.shape[0] < n_sk or bases.shape[1] != d_m:
-        raise ValueError(f"Router cache {rc_p.name} bases40 shape {bases.shape} incompatible with (n>={n_sk}, d={d_m})")
+    if bases.ndim != 3 or bases.shape[0] < n_sk or bases.shape[1] != d_m or int(bases.shape[2]) < 1:
+        raise ValueError(f"Router cache {rc_p.name} bases40 shape {bases.shape} incompatible with (n>={n_sk}, d={d_m}, r>=1)")
     r_dim = int(bases.shape[2])
     for arr, shp, nm_k in (
         (q_peel, (n_sk, d_m, r_dim), "q_peel16"),
@@ -70,6 +64,13 @@ def wrap_atlas_with_cached_router(atlas_mod: Any, router_cache_path: Path | None
             raise ValueError(f"Router cache {rc_p.name} key {nm_k!r} failed shape/finiteness check (got {arr.shape}, expected {shp})")
     if not np.all(np.isfinite(bases[:n_sk])) or np.any(p_sd[:n_sk] <= 0.0):
         raise ValueError(f"Router cache {rc_p.name} contains non-finite bases or non-positive p_sds40")
+
+    try:
+        from loom.native.open_set_router import ExpertRouteRecord, OpenSetAtlasRouterMLX
+    except ImportError as exc:
+        raise ImportError(
+            f"Cached OpenSetAtlasRouterMLX ({rc_p.name}) requires `rogueweights-scry` (`pip install 'rogueweights-loom[compress]'`)."
+        ) from exc
 
     rt = OpenSetAtlasRouterMLX(
         d_m, scoring_mode="covector_whitened_wh", threshold_mode="bonferroni", alpha=0.05,
@@ -112,6 +113,17 @@ def mount_bundle_cartridge(
         else:
             src = mod_p
     model.mount_cartridge(name, src, alpha=float(alpha))
-    if wrapped_open_set and getattr(model, "_cart_router", None) is not None:
-        model._cart_router.pinned.add(name)
+    router = getattr(model, "_cart_router", None)
+    auto_pins: set[str] = getattr(model, "_auto_pinned_carts", None)
+    if auto_pins is None:
+        auto_pins = set()
+        model._auto_pinned_carts = auto_pins
+    if wrapped_open_set and router is not None:
+        if name not in router.pinned:
+            auto_pins.add(name)
+        router.pinned.add(name)
+    elif not wrapped_open_set and name in auto_pins:
+        auto_pins.discard(name)
+        if router is not None:
+            router.pinned.discard(name)
     return wrapped_open_set

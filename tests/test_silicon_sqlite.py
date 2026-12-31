@@ -91,11 +91,12 @@ class SiliconSQLiteTests(unittest.TestCase):
         self.assertIsNotNone(fixed_amb)
         self.assertTrue(execute_readonly_sql(conn, fixed_amb or "").ok)
 
-        # End-to-end loop with lowercase string literal -> automatic COLLATE NOCASE retry
+        # End-to-end loop with lowercase string literal -> explicit opt-in COLLATE NOCASE retry
         trace = run_sqlite_analyst_loop(
             conn,
             "What is the budget of Engineering?",
             lambda _p: 'SELECT budget FROM departments WHERE name = "engineering"',
+            allow_nocase_retry=True,
         )
         self.assertTrue(trace.result.ok)
         self.assertEqual(trace.result.rows, ((500.0,),))

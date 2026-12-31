@@ -314,7 +314,7 @@ def run_sqlite_analyst_loop(
     max_neural_repairs: int = 1,
     use_schema_linker: bool = True,
     allow_deterministic_repair: bool = True,
-    allow_nocase_retry: bool = True,
+    allow_nocase_retry: bool = False,
 ) -> SQLAnalystTrace:
     """End-to-end schema-linked SQL generation -> read-only SQLite execution -> self-repair loop."""
     if use_schema_linker:

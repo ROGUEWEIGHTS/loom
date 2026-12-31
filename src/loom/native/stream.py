@@ -51,19 +51,18 @@ def _partial_stop_suffix_len(text: str, stop_strings: tuple[str, ...]) -> int:
 
 def _emit_incremental(emitted: str, decoded: str, stop_strings: tuple[str, ...]) -> tuple[str, str, bool]:
     """Uniform stop-string holdback and UTF-8 safe incremental delta for sampled and injected output."""
+    safe_dec = decoded.rstrip("\ufffd")
     if stop_strings:
-        delta, hit = _trim_stop_delta(emitted, decoded, stop_strings)
+        delta, hit = _trim_stop_delta(emitted, safe_dec, stop_strings)
         if hit:
-            if delta and not delta.endswith("\ufffd"):
-                return emitted + delta, delta, True
-            return emitted, "", True
-        hold = _partial_stop_suffix_len(decoded, stop_strings)
-        safe_end = len(decoded) - hold
-        if safe_end > len(emitted) and not decoded[:safe_end].endswith("\ufffd"):
-            return decoded[:safe_end], decoded[len(emitted) : safe_end], False
+            return (emitted + delta, delta, True) if delta else (emitted, "", True)
+        hold = _partial_stop_suffix_len(safe_dec, stop_strings)
+        safe_end = len(safe_dec) - hold
+        if safe_end > len(emitted):
+            return safe_dec[:safe_end], safe_dec[len(emitted) : safe_end], False
         return emitted, "", False
-    if len(decoded) > len(emitted) and not decoded.endswith("\ufffd"):
-        return decoded, decoded[len(emitted) :], False
+    if len(safe_dec) > len(emitted):
+        return safe_dec, safe_dec[len(emitted) :], False
     return emitted, "", False
 
 
@@ -136,9 +135,9 @@ def stream_generate_native(
     mx.eval(logits)
     ttft_ms = 0.0
 
-    loops_hist: list[float] = []
+    loops_hist: list[tuple[int, float]] = []
     if getattr(model, "last_halt_trace", None) is not None:
-        loops_hist.append(float(model.last_halt_trace.mean_loops))
+        loops_hist.append((len(ids), float(model.last_halt_trace.mean_loops)))
 
     out_ids: list[int] = []
     emitted = ""
@@ -151,6 +150,11 @@ def stream_generate_native(
     digit_mask_ids = getattr(coprocessors, "digit_mask_ids", None) if coprocessors is not None else None
     if coprocessors is not None and coprocessors.has_active_cones():
         active_cones, cone_scores = coprocessors.score_prompt(model, tok, user_query if user_query is not None else prompt)
+    first_entropy_nats = 0.0
+    if active_cones.get("fact", False):
+        lg0 = logits[0, -1, :].astype(mx.float32)
+        p0 = mx.softmax(lg0, axis=-1)
+        first_entropy_nats = float((-mx.sum(p0 * mx.log(mx.maximum(p0, 1e-12)))).item())
     any_trigger_cone = any(active_cones.get(k, False) for k in ("science", "util", "logic", "alu"))
     cur_turn_prefix = trigger_prefix if trigger_prefix is not None else (user_query if user_query is not None else prompt)
 
@@ -171,7 +175,9 @@ def stream_generate_native(
                     if hit_cp is not None:
                         ckind, inj_txt = hit_cp
                         enc_inj = tok.encode(inj_txt)
-                        inj_ids = (list(enc_inj.ids) if hasattr(enc_inj, "ids") else list(enc_inj))[:max_add]
+                        raw_inj_ids = list(enc_inj.ids) if hasattr(enc_inj, "ids") else list(enc_inj)
+                        was_truncated = len(raw_inj_ids) > max_add
+                        inj_ids = raw_inj_ids[:max_add]
                         if inj_ids:
                             fired_keys.add(fkey)
                             coproc_events.append(f"{ckind.upper()}({cone_scores.get(ckind, 0.0):.2f})")
@@ -183,6 +189,9 @@ def stream_generate_native(
                                 yield delta, None
                             if hit_s:
                                 stop_reason = "stop"
+                                break
+                            if was_truncated:
+                                stop_reason = "length"
                                 break
                             if use_uq:
                                 stop_reason = "coproc"
@@ -199,7 +208,7 @@ def stream_generate_native(
                             )
                             mx.eval(logits)
                             if getattr(model, "last_halt_trace", None) is not None:
-                                loops_hist.append(float(model.last_halt_trace.mean_loops))
+                                loops_hist.append((len(inj_ids), float(model.last_halt_trace.mean_loops)))
                             mask_next_digits = True
                             continue
 
@@ -235,28 +244,29 @@ def stream_generate_native(
             )
             mx.eval(logits)
             if getattr(model, "last_halt_trace", None) is not None:
-                loops_hist.append(float(model.last_halt_trace.mean_loops))
+                loops_hist.append((1, float(model.last_halt_trace.mean_loops)))
     except KeyboardInterrupt:
         stop_reason = "interrupted"
 
-    final_full = tok.decode(out_ids)
+    final_full = tok.decode(out_ids).rstrip("\ufffd")
     if stop_strings:
         delta, _ = _trim_stop_delta(emitted, final_full, stop_strings)
-        if delta and not delta.endswith("\ufffd"):
+        if delta:
             emitted += delta
             yield delta, None
-    elif len(final_full) > len(emitted) and not final_full.endswith("\ufffd"):
+    elif len(final_full) > len(emitted):
         tail = final_full[len(emitted) :]
         emitted = final_full
         yield tail, None
 
     if coprocessors is not None and active_cones.get("fact", False) and hasattr(coprocessors, "assess_fact_epistemic"):
-        ev = coprocessors.assess_fact_epistemic(model, cone_scores.get("fact", 0.0), emitted)
+        ev = coprocessors.assess_fact_epistemic(model, cone_scores.get("fact", 0.0), emitted, entropy_nats=first_entropy_nats)
         if ev:
             coproc_events.append(ev)
 
     dt = max(1e-6, time.perf_counter() - t0)
-    mean_k = round(sum(loops_hist) / len(loops_hist), 3) if loops_hist else None
+    tot_w = sum(n for n, _ in loops_hist)
+    mean_k = round(sum(n * k for n, k in loops_hist) / tot_w, 3) if tot_w > 0 else None
     res = StreamResult(
         text=emitted,
         tokens=len(out_ids),

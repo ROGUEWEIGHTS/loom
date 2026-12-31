@@ -127,7 +127,7 @@ def select_relevant_schema(
     full_info: dict[str, list[tuple[str, str]]] = {}
     for t in tbls:
         info = conn.execute(f"PRAGMA table_info({_quote_ident(t)})").fetchall()
-        full_info[t] = [(r[1], (r[2] or "TEXT").upper()) for r in info]
+        full_info[t] = [(r[1], (r[2] or "").upper()) for r in info]
 
     words, stems = _question_terms(question)
     val_hits = _match_live_cell_values(conn, full_info, question)
@@ -185,8 +185,9 @@ def select_relevant_schema(
         if not keep:
             keep = full_info[t]
         pruned_catalog[t] = [c for c, _ in keep]
-        cols_ddl = ", ".join(f"{c} {ct}" for c, ct in keep)
-        ddl_lines.append(f"CREATE TABLE {t} ({cols_ddl})")
+        fmt_id = lambda s: s if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s) else _quote_ident(s)
+        cols_ddl = ", ".join(f"{fmt_id(c)} {ct}" if ct else fmt_id(c) for c, ct in keep)
+        ddl_lines.append(f"CREATE TABLE {fmt_id(t)} ({cols_ddl})")
 
     meta = {
         "chosen_tables": chosen,

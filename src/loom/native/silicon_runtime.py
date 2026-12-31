@@ -42,11 +42,15 @@ def load_silicon_cones(cone_paths: Mapping[str, Path], *, expected_d_model: int 
             raise ValueError(f"Silicon cone {fp.name} threshold must be a single finite scalar, got {thr_arr.shape}")
         if not (np.all(np.isfinite(direction)) and np.all(np.isfinite(neutral_mean))):
             raise ValueError(f"Silicon cone {fp.name} contains non-finite weights")
-        d_norm = float(np.linalg.norm(direction))
-        if d_norm < 1e-8:
-            raise ValueError(f"Silicon cone {fp.name} direction has near-zero norm ({d_norm})")
+        max_abs = float(np.max(np.abs(direction))) if direction.size else 0.0
+        if not np.isfinite(max_abs) or max_abs < 1e-30:
+            raise ValueError(f"Silicon cone {fp.name} direction has near-zero or non-finite magnitude")
+        d_scaled = direction / max_abs
+        d_norm = float(np.linalg.norm(d_scaled))
+        if not np.isfinite(d_norm) or d_norm < 1e-8:
+            raise ValueError(f"Silicon cone {fp.name} direction has invalid norm ({d_norm})")
         out[str(key)] = GeometricConeGate(
-            direction=direction / d_norm, neutral_mean=neutral_mean,
+            direction=d_scaled / d_norm, neutral_mean=neutral_mean,
             threshold=float(thr_arr[0]), name=f"silicon_{key}",
         )
     return out
@@ -158,7 +162,7 @@ class SiliconCoprocessorDeck:
         self.last_cone_scores = scores
         return active, scores
 
-    def assess_fact_epistemic(self, model: Any, cone_score: float, generated_text: str) -> str | None:
+    def assess_fact_epistemic(self, model: Any, cone_score: float, generated_text: str, *, entropy_nats: float = 0.0) -> str | None:
         """Evaluate Memory B epistemic telemetry when the Fact Cone fires."""
         mem_b = getattr(model, "mem_b", None)
         if mem_b is None:
@@ -167,7 +171,11 @@ class SiliconCoprocessorDeck:
         m_raw, pn_raw = getattr(mem_b, "last_m_t", None), getattr(mem_b, "last_p_null", None)
         m_t = float(np.mean(np.asarray(m_raw, dtype=np.float32))) if (mounted and m_raw is not None) else 0.0
         p_null = float(np.mean(np.asarray(pn_raw, dtype=np.float32))) if (mounted and pn_raw is not None) else 1.0
-        sig = assess_epistemic_state(True, cone_score, mounted, m_t, p_null, 0.0, generated_text, EpistemicPolicy())
+        sig = assess_epistemic_state(
+            fact_cone_active=True, fact_cone_score=float(cone_score), mem_b_mounted=mounted,
+            mem_b_m_t=m_t, mem_b_p_null=p_null, entropy_nats=float(entropy_nats),
+            generated_text=str(generated_text), policy=EpistemicPolicy(),
+        )
         tag = "FACT_MISS" if sig.needs_escalation else "FACT_HIT"
         return f"{tag}(cone={cone_score:.2f},m_t={m_t:.2f})"
 
@@ -187,20 +195,28 @@ class SiliconCoprocessorDeck:
                 return "alu", (f"{val}{term}" if is_user_query else val)
         return None
 
+    def _next_fact_key(self, existing: Mapping[str, Any]) -> str:
+        while True:
+            self._fact_seq += 1
+            cand = f"fact_{self._fact_seq:04d}"
+            if cand not in existing:
+                return cand
+
     def update_memory_b(self, model: Any, tok: Any, new_fact: str | None = None, *, clear: bool = False, key: str | None = None) -> int:
         if clear:
-            self.fact_cache.clear()
             model.mount_fact_bank(None)
+            self.fact_cache.clear()
             return 0
-        cand_facts = list(self.fact_cache.all_facts())
+        prospective = PersistentFactCache()
+        prospective._records = {k: dict(v) for k, v in self.fact_cache._records.items()}
+        prospective._order = list(self.fact_cache._order)
         clean_new = None if new_fact is None else str(new_fact).strip()
         if clean_new:
-            cand_facts.append(clean_new)
-        bk = encode_memory_b_texts(model, tok, cand_facts)
+            k_use = key.strip() if (key and key.strip()) else self._next_fact_key(prospective._records)
+            prospective.upsert(k_use, clean_new, source="user")
+        bk = encode_memory_b_texts(model, tok, prospective.all_facts())
         n_m = model.mount_fact_bank(bk)
-        if clean_new:
-            self._fact_seq += 1
-            self.fact_cache.upsert(key or f"fact_{self._fact_seq:04d}", clean_new, source="user")
+        self.fact_cache = prospective
         return n_m
 
     def load_fact_cache(self, model: Any, tok: Any, path: Path) -> int:
@@ -208,7 +224,7 @@ class SiliconCoprocessorDeck:
         tmp.load(path)
         bk = encode_memory_b_texts(model, tok, tmp.all_facts())
         n_m = model.mount_fact_bank(bk)
-        self.fact_cache.load(path)
+        self.fact_cache = tmp
         return n_m
 
     def attach_db(self, path: str | None) -> str | None:

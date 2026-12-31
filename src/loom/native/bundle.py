@@ -118,16 +118,21 @@ def discover_native_cartridges(cart_dir: Path | None) -> dict[str, Path]:
 _KNOWN_CONE_KEYS = frozenset({"alu", "logic", "util", "science", "fact"})
 
 
-def discover_silicon_cones(cone_dir: Path | None) -> dict[str, Path]:
-    """Discover calibrated zero-weight loop-0 Silicon Co-Processor cone `.npz` files."""
+def discover_silicon_cone_files(cone_dir: Path | None) -> list[tuple[str, Path]]:
+    """Discover all calibrated silicon cone `.npz` files without collapsing duplicate keys."""
     if cone_dir is None or not cone_dir.is_dir():
-        return {}
-    out: dict[str, Path] = {}
+        return []
+    out: list[tuple[str, Path]] = []
     for p in sorted(cone_dir.glob("silicon_*_cone*.npz")):
         key = p.stem.removeprefix("silicon_").split("_cone", 1)[0].strip().lower()
         if key in _KNOWN_CONE_KEYS:
-            out[key] = p
+            out.append((key, p))
     return out
+
+
+def discover_silicon_cones(cone_dir: Path | None) -> dict[str, Path]:
+    """Discover calibrated zero-weight loop-0 Silicon Co-Processor cone `.npz` files."""
+    return {k: p for k, p in discover_silicon_cone_files(cone_dir)}
 
 
 def resolve_native_bundle(
@@ -215,6 +220,7 @@ def resolve_native_bundle(
         "cartridges": discover_native_cartridges(resolved_carts),
         "cone_dir": resolved_cones,
         "cones": discover_silicon_cones(resolved_cones),
+        "cone_files": discover_silicon_cone_files(resolved_cones),
         "router_cache": router_cache,
         "router_cache_ambiguous": len(router_caches) > 1,
         "is_geoq4": resolved_weights.is_dir() and (resolved_weights / "config_geoq4.json").is_file(),

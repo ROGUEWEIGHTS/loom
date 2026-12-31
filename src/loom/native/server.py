@@ -22,9 +22,20 @@ def _mount_server_cartridge(model: Any, name: str, path: Path, *, alpha: float =
     if path.is_file() and path.with_suffix(".json").is_file():
         from loom.native.atlas_mount import mount_bundle_cartridge
 
-        mount_bundle_cartridge(model, name, path, alpha=alpha, router_cache=getattr(model, "_bundle_router_cache", None))
+        rc_path, explicit_rc = getattr(model, "_bundle_router_cache_spec", (None, False))
+        mount_bundle_cartridge(model, name, path, alpha=alpha, router_cache=rc_path, explicit_router_cache=explicit_rc)
     else:
         model.mount_cartridge(name, path, alpha=alpha)
+
+
+def _current_turn_query(messages: list[dict[str, Any]], *, use_chat: bool) -> tuple[str | None, str | None]:
+    non_empty = [m for m in messages if isinstance(m, dict) and str(m.get("content", "")).strip()]
+    if not non_empty: return None, None
+    last_m = non_empty[-1]
+    txt = str(last_m.get("content", "")).strip()
+    if not use_chat: return None, txt
+    role = str(last_m.get("role", "user")).strip().lower() or "user"
+    return (txt, txt) if role == "user" else (None, "")
 
 
 def format_messages_prompt(messages: list[dict[str, Any]], *, use_chat: bool = True, max_turns: int = 6) -> str:
@@ -214,6 +225,7 @@ def make_native_handler(state: NativeServerState):
                 saved_baselines = dict(router.baselines) if router is not None else None
                 saved_pinned = set(router.pinned) if (router is not None and hasattr(router, "pinned")) else None
                 saved_routed = getattr(state.model, "_routed_names", None)
+                saved_auto_pins = set(getattr(state.model, "_auto_pinned_carts", ())) if hasattr(state.model, "_auto_pinned_carts") else None
                 saved_mask = getattr(state.model, "_cart_pass_mask", None)
                 saved_fb = getattr(state.model, "_fact_bank", None)
                 try:
@@ -233,6 +245,7 @@ def make_native_handler(state: NativeServerState):
                     if router is not None and saved_baselines is not None: router.baselines = saved_baselines
                     if router is not None and saved_pinned is not None: router.pinned = saved_pinned
                     if hasattr(state.model, "_routed_names"): state.model._routed_names = saved_routed
+                    if saved_auto_pins is not None: state.model._auto_pinned_carts = saved_auto_pins
                     if hasattr(state.model, "_cart_pass_mask"): state.model._cart_pass_mask = saved_mask
                     if hasattr(state.model, "_fact_bank"): state.model._fact_bank = saved_fb
                     raise
@@ -257,8 +270,7 @@ def make_native_handler(state: NativeServerState):
             stops = (("\nUser:", "\nUser :") if use_chat else ()) + extra_stops
             messages = req.get("messages") or []
             prompt = format_messages_prompt(messages, use_chat=use_chat)
-            last_user = next((str(m.get("content", "")).strip() for m in reversed(messages) if str(m.get("role", "")).lower() == "user" and str(m.get("content", "")).strip()), None)
-            uq = last_user if use_chat else None
+            uq, trig_pfx = _current_turn_query(messages, use_chat=use_chat)
             deck = getattr(state.model, "_silicon_deck", None)
             p_toks = len(state.tok.encode(prompt).ids)
             cfg_max_len = getattr(getattr(state.model, "cfg", None), "max_len", None)
@@ -284,6 +296,7 @@ def make_native_handler(state: NativeServerState):
                 saved_baselines = dict(router.baselines) if router is not None else None
                 saved_pinned = set(router.pinned) if (router is not None and hasattr(router, "pinned")) else None
                 saved_routed = getattr(state.model, "_routed_names", None)
+                saved_auto_pins = set(getattr(state.model, "_auto_pinned_carts", ())) if hasattr(state.model, "_auto_pinned_carts") else None
                 try:
                     if resolved_carts is not None:
                         want = {nm for nm, _ in resolved_carts}
@@ -302,7 +315,7 @@ def make_native_handler(state: NativeServerState):
                             state.model, state.tok, prompt,
                             k_loops=k_loops, max_tokens=max_tokens, temp=temp,
                             stop_strings=stops, rep_penalty=rep_pen, pass_mask=pass_mask,
-                            coprocessors=deck, user_query=uq,
+                            coprocessors=deck, user_query=uq, trigger_prefix=trig_pfx,
                         )
                         first_item = next(gen, None)
                         try:
@@ -317,16 +330,10 @@ def make_native_handler(state: NativeServerState):
                             self.wfile.write(f"data: {json.dumps(role_chunk)}\n\n".encode("utf-8"))
                             final_res: StreamResult | None = None
                             for delta, res in ([] if first_item is None else [first_item]):
-                                if delta:
-                                    c0 = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": state.model_id, "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": None}]}
-                                    self.wfile.write(f"data: {json.dumps(c0)}\n\n".encode("utf-8"))
-                                    self.wfile.flush()
+                                if delta: self.wfile.write(f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': created, 'model': state.model_id, 'choices': [{'index': 0, 'delta': {'content': delta}, 'finish_reason': None}]})}\n\n".encode("utf-8")); self.wfile.flush()
                                 if res is not None: final_res = res
                             for delta, res in gen:
-                                if delta:
-                                    ck = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": state.model_id, "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": None}]}
-                                    self.wfile.write(f"data: {json.dumps(ck)}\n\n".encode("utf-8"))
-                                    self.wfile.flush()
+                                if delta: self.wfile.write(f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': created, 'model': state.model_id, 'choices': [{'index': 0, 'delta': {'content': delta}, 'finish_reason': None}]})}\n\n".encode("utf-8")); self.wfile.flush()
                                 if res is not None: final_res = res
                             fin_r = _openai_finish_reason(final_res.stopped_reason) if final_res else "stop"
                             done_chunk = {
@@ -336,30 +343,21 @@ def make_native_handler(state: NativeServerState):
                                     "k_loops": k_loops, "mounted_cartridges": mounted,
                                     "routed_cartridges": list(final_res.routed_names) if (final_res and final_res.routed_names) else None,
                                     "coproc_events": list(final_res.coproc_events) if final_res else [],
-                                    "tok_s": final_res.tok_s if final_res else 0.0,
-                                    "ttft_ms": final_res.ttft_ms if final_res else 0.0, "donor_ram_bytes": 0,
+                                    "tok_s": final_res.tok_s if final_res else 0.0, "ttft_ms": final_res.ttft_ms if final_res else 0.0, "donor_ram_bytes": 0,
                                 },
                             }
-                            self.wfile.write(f"data: {json.dumps(done_chunk)}\n\ndata: [DONE]\n\n".encode("utf-8"))
-                            self.wfile.flush()
+                            self.wfile.write(f"data: {json.dumps(done_chunk)}\n\ndata: [DONE]\n\n".encode("utf-8")); self.wfile.flush()
                         except Exception as exc:
-                            try:
-                                err_ev = {"error": {"message": str(exc), "type": "stream_error"}}
-                                self.wfile.write(f"data: {json.dumps(err_ev)}\n\ndata: [DONE]\n\n".encode("utf-8"))
-                                self.wfile.flush()
-                            except OSError:
-                                pass
+                            try: self.wfile.write(f"data: {json.dumps({'error': {'message': str(exc), 'type': 'stream_error'}})}\n\ndata: [DONE]\n\n".encode("utf-8")); self.wfile.flush()
+                            except OSError: pass
                         return
 
                     final_res = None
                     for _, res in stream_generate_native(
-                        state.model, state.tok, prompt,
-                        k_loops=k_loops, max_tokens=max_tokens, temp=temp,
-                        stop_strings=stops, rep_penalty=rep_pen, pass_mask=pass_mask,
-                        coprocessors=deck, user_query=uq,
+                        state.model, state.tok, prompt, k_loops=k_loops, max_tokens=max_tokens, temp=temp,
+                        stop_strings=stops, rep_penalty=rep_pen, pass_mask=pass_mask, coprocessors=deck, user_query=uq, trigger_prefix=trig_pfx,
                     ):
-                        if res is not None:
-                            final_res = res
+                        if res is not None: final_res = res
                     assert final_res is not None
                     self._send_json(200, {
                         "id": cid, "object": "chat.completion", "created": created, "model": state.model_id,
@@ -378,6 +376,7 @@ def make_native_handler(state: NativeServerState):
                     if router is not None and saved_baselines is not None: router.baselines = saved_baselines
                     if router is not None and saved_pinned is not None: router.pinned = saved_pinned
                     if hasattr(state.model, "_routed_names"): state.model._routed_names = saved_routed
+                    if saved_auto_pins is not None: state.model._auto_pinned_carts = saved_auto_pins
 
     return Handler
 
@@ -385,15 +384,7 @@ def make_native_handler(state: NativeServerState):
 def run_native_server(state: NativeServerState, *, host: str = "127.0.0.1", port: int = 8790) -> None:
     """Start the blocking threaded OpenAI-compatible HTTP server for Loom-Core."""
     srv = ThreadingHTTPServer((host, int(port)), make_native_handler(state))
-    print(
-        f"Loom Native Server v{__version__} listening on http://{host}:{port}\n"
-        f"  model={state.model_id} | default_k={state.default_k} | carts={state.model.list_cartridges()} | donor_ram=0 B\n"
-        f"  endpoints: POST /v1/chat/completions (SSE stream=true), GET /v1/models, GET/POST /v1/cartridges, GET /health",
-        flush=True,
-    )
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        srv.server_close()
+    print(f"Loom Native Server v{__version__} listening on http://{host}:{port}\n  model={state.model_id} | default_k={state.default_k} | carts={state.model.list_cartridges()} | donor_ram=0 B", flush=True)
+    try: srv.serve_forever()
+    except KeyboardInterrupt: pass
+    finally: srv.server_close()

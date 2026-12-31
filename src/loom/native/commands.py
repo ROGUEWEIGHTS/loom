@@ -180,14 +180,20 @@ def cmd_native_inspect(args: argparse.Namespace, resolve_model_fn: Callable[...,
         m = validate_native_bundle(p, verify_sha=args.verify, ignore_missing=ignore)
         total_mb = round(sum(int(v["bytes"]) for k, v in m["files"].items() if k not in ignore) / 1e6, 2)
         m_files = set(m["files"].keys())
-        manifest_cones = sorted(k for k, cp in info["cones"].items() if cp.is_relative_to(p) and cp.relative_to(p).as_posix() in m_files)
-        extra_cones = sorted(k for k in info["cones"] if k not in manifest_cones)
+        cone_entries = info.get("cone_files") or list(info["cones"].items())
+        manifest_cones = sorted({k for k, cp in cone_entries if cp.is_relative_to(p) and cp.relative_to(p).as_posix() in m_files})
+        extra_cone_files = [
+            cp.relative_to(p).as_posix() if cp.is_relative_to(p) else str(cp)
+            for _, cp in cone_entries
+            if not (cp.is_relative_to(p) and cp.relative_to(p).as_posix() in m_files)
+        ]
+        extra_cones = sorted({k for k, cp in cone_entries if not (cp.is_relative_to(p) and cp.relative_to(p).as_posix() in m_files)})
         rc = info.get("router_cache")
         rc_rel = rc.relative_to(p).as_posix() if (rc is not None and rc.is_relative_to(p)) else (str(rc) if rc else None)
         print(json.dumps({
             "model_id": m.get("model_id"), "architecture": m.get("architecture"),
             "schema_version": m.get("schema_version"), "cartridges": m.get("cartridges", []),
-            "manifest_cones": manifest_cones, "extra_cones": extra_cones,
+            "manifest_cones": manifest_cones, "extra_cones": extra_cones, "extra_cone_files": extra_cone_files,
             "cones": manifest_cones if args.verify else sorted(info["cones"].keys()),
             "router_cache": rc_rel, "total_mb": total_mb,
             "n_files": len(m["files"]) - len(ignore), "sha256_verified": bool(args.verify),

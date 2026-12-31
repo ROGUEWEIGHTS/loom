@@ -18,8 +18,40 @@ import threading
 import time
 from typing import Callable, Sequence
 
-_DARWIN_SB_PROFILE = "(version 1)(allow default)(deny network*)(deny file-write*)"
 _MAX_PIPE_BYTES = 16384
+
+
+def _darwin_sandbox_profile(workdir: str) -> str:
+    """Build a macOS Seatbelt profile denying network, writes, and user-home reads except Python runtime + workdir."""
+    exe_real = os.path.realpath(sys.executable)
+    home = os.path.realpath(os.path.expanduser("~"))
+    homes_root = os.path.dirname(home)
+    allow_dirs = sorted({
+        sys.prefix, os.path.realpath(sys.prefix),
+        sys.base_prefix, os.path.realpath(sys.base_prefix),
+        os.path.dirname(sys.executable), os.path.dirname(exe_real),
+        workdir, os.path.realpath(workdir),
+    })
+    esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
+    allow_rules = " ".join(f'(subpath "{esc(d)}")' for d in allow_dirs if d)
+    deny_home = f'(subpath "{esc(homes_root)}")' if (homes_root and homes_root != "/") else f'(subpath "{esc(home)}")'
+    return f"(version 1)(allow default)(deny network*)(deny file-write*)(deny file-read-data {deny_home})(allow file-read-data {allow_rules})"
+
+
+def _os_sandbox_prefix(workdir: str) -> tuple[str, ...] | None:
+    """Build the OS containment wrapper command for `workdir` (`sandbox-exec` on macOS, `bwrap` on Linux)."""
+    if sys.platform == "darwin" and os.path.isfile("/usr/bin/sandbox-exec"):
+        return ("/usr/bin/sandbox-exec", "-p", _darwin_sandbox_profile(workdir))
+    if sys.platform.startswith("linux"):
+        bwrap = shutil.which("bwrap")
+        if bwrap:
+            cmd = [bwrap, "--unshare-net", "--unshare-pid", "--die-with-parent", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+            for p in sorted({"/usr", "/lib", "/lib64", "/bin", "/etc/alternatives", sys.prefix, os.path.realpath(sys.prefix), sys.base_prefix, os.path.realpath(sys.base_prefix), workdir}):
+                if p and os.path.exists(p):
+                    cmd.extend(["--ro-bind", p, p])
+            cmd.append("--")
+            return tuple(cmd)
+    return None
 
 _ALLOWED_IMPORTS = frozenset({
     "math", "fractions", "decimal", "collections", "itertools", "functools",
@@ -34,33 +66,21 @@ _CHILD_RUNNER = """
 import builtins, io, resource, sys, types
 _SAFE_MODS = {
     "math": ("acos","acosh","asin","asinh","atan","atan2","atanh","cbrt","ceil","comb","copysign","cos","cosh","degrees","dist","e","erf","erfc","exp","exp2","expm1","fabs","factorial","floor","fmod","frexp","fsum","gamma","gcd","hypot","inf","isclose","isfinite","isinf","isnan","isqrt","lcm","ldexp","lgamma","log","log10","log1p","log2","modf","nan","perm","pi","pow","prod","radians","remainder","sin","sinh","sqrt","tan","tanh","tau","trunc"),
-    "collections": ("Counter","OrderedDict","defaultdict","deque","namedtuple"),
-    "itertools": ("accumulate","batched","chain","combinations","combinations_with_replacement","compress","count","cycle","dropwhile","filterfalse","groupby","islice","pairwise","permutations","product","repeat","starmap","takewhile","zip_longest"),
-    "functools": ("cmp_to_key","lru_cache","partial","reduce"),
-    "heapq": ("heapify","heappop","heappush","heappushpop","heapreplace","merge","nlargest","nsmallest"),
-    "bisect": ("bisect","bisect_left","bisect_right","insort","insort_left","insort_right"),
-    "fractions": ("Fraction",),
-    "decimal": ("Decimal",),
-    "string": ("ascii_letters","ascii_lowercase","ascii_uppercase","digits","hexdigits","octdigits","punctuation","whitespace"),
-    "statistics": ("fmean","geometric_mean","harmonic_mean","mean","median","median_high","median_low","mode","multimode","pstdev","pvariance","quantiles","stdev","variance"),
-    "operator": ("abs","add","and_","eq","floordiv","ge","gt","invert","itemgetter","le","lshift","lt","mod","mul","ne","neg","not_","or_","pos","pow","rshift","sub","truediv","xor"),
-    "re": ("DOTALL","IGNORECASE","MULTILINE","compile","escape","findall","fullmatch","match","search","split","sub"),
+    "collections": ("Counter","OrderedDict","defaultdict","deque","namedtuple"), "itertools": ("accumulate","batched","chain","combinations","combinations_with_replacement","compress","count","cycle","dropwhile","filterfalse","groupby","islice","pairwise","permutations","product","repeat","starmap","takewhile","zip_longest"),
+    "functools": ("cmp_to_key","lru_cache","partial","reduce"), "heapq": ("heapify","heappop","heappush","heappushpop","heapreplace","merge","nlargest","nsmallest"),
+    "bisect": ("bisect","bisect_left","bisect_right","insort","insort_left","insort_right"), "fractions": ("Fraction",), "decimal": ("Decimal",),
+    "string": ("ascii_letters","ascii_lowercase","ascii_uppercase","digits","hexdigits","octdigits","punctuation","whitespace"), "statistics": ("fmean","geometric_mean","harmonic_mean","mean","median","median_high","median_low","mode","multimode","pstdev","pvariance","quantiles","stdev","variance"),
+    "operator": ("abs","add","and_","eq","floordiv","ge","gt","invert","itemgetter","le","lshift","lt","mod","mul","ne","neg","not_","or_","pos","pow","rshift","sub","truediv","xor"), "re": ("DOTALL","IGNORECASE","MULTILINE","compile","escape","findall","fullmatch","match","search","split","sub"),
 }
 for lim_name, vals in (("RLIMIT_CPU", (2, 2)), ("RLIMIT_FSIZE", (0, 0))):
     lim = getattr(resource, lim_name, None)
-    if lim is None:
-        sys.stderr.write(f"SandboxContainmentError: missing mandatory {lim_name}\\n")
-        sys.exit(99)
-    try:
-        resource.setrlimit(lim, vals)
-    except Exception as _exc:
-        sys.stderr.write(f"SandboxContainmentError: failed to enforce {lim_name}: {_exc}\\n")
-        sys.exit(99)
+    if lim is None: sys.stderr.write(f"SandboxContainmentError: missing mandatory {lim_name}\\n"); sys.exit(99)
+    try: resource.setrlimit(lim, vals)
+    except Exception as _exc: sys.stderr.write(f"SandboxContainmentError: failed to enforce {lim_name}: {_exc}\\n"); sys.exit(99)
 try:
     _as_lim = getattr(resource, "RLIMIT_AS", None)
     if _as_lim is not None: resource.setrlimit(_as_lim, (268435456, 268435456))
-except Exception:
-    pass
+except Exception: pass
 sys.setrecursionlimit(500)
 _real_imp = builtins.__import__
 _mod_cache = {}
@@ -200,22 +220,24 @@ def extract_python_code(raw: str, fn_name: str | None = None) -> str:
 
 @functools.lru_cache(maxsize=1)
 def probe_os_sandbox_cmd() -> tuple[str, ...] | None:
-    """Probe an enforceable OS-level containment wrapper (`sandbox-exec` on macOS, `bwrap` on Linux)."""
-    candidates: list[tuple[str, ...]] = []
-    if sys.platform == "darwin" and os.path.isfile("/usr/bin/sandbox-exec"):
-        candidates.append(("/usr/bin/sandbox-exec", "-p", _DARWIN_SB_PROFILE))
-    elif sys.platform.startswith("linux"):
-        bwrap = shutil.which("bwrap")
-        if bwrap:
-            candidates.append((bwrap, "--ro-bind", "/", "/", "--unshare-net", "--unshare-pid", "--die-with-parent", "--"))
-    for prefix in candidates:
-        try:
-            r = subprocess.run([*prefix, sys.executable, "-I", "-B", "-c", "pass"], capture_output=True, timeout=2.0, env={})
-            if r.returncode == 0:
-                return prefix
-        except Exception:
-            continue
-    return None
+    """Probe & verify enforceable OS containment (execution allowed AND file-write blocked)."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="loom_sb_probe_") as td:
+            prefix = _os_sandbox_prefix(td)
+            if prefix is None:
+                return None
+            r_ok = subprocess.run([*prefix, sys.executable, "-I", "-B", "-c", "pass"], capture_output=True, timeout=2.0, env={}, cwd=td)
+            if r_ok.returncode != 0:
+                return None
+            r_wr = subprocess.run(
+                [*prefix, sys.executable, "-I", "-B", "-c", "open('probe_write.tmp','w').write('x')"],
+                capture_output=True, timeout=2.0, env={}, cwd=td,
+            )
+            if r_wr.returncode == 0 or os.path.exists(os.path.join(td, "probe_write.tmp")):
+                return None
+            return (prefix[0],)
+    except Exception:
+        return None
 
 
 def _run_bounded_proc(cmd: Sequence[str], stdin_text: str, timeout_s: float, cwd: str) -> tuple[int, str, str]:
@@ -238,17 +260,12 @@ def _run_bounded_proc(cmd: Sequence[str], stdin_text: str, timeout_s: float, cwd
     t_out.start(); t_err.start()
     try:
         assert proc.stdin is not None
-        try:
-            proc.stdin.write(stdin_text.encode("utf-8"))
-        except BrokenPipeError:
-            pass
-        finally:
-            proc.stdin.close()
+        try: proc.stdin.write(stdin_text.encode("utf-8"))
+        except BrokenPipeError: pass
+        finally: proc.stdin.close()
         rc = proc.wait(timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        proc.kill(); proc.wait()
-        t_out.join(timeout=0.5); t_err.join(timeout=0.5)
-        raise
+        proc.kill(); proc.wait(); t_out.join(timeout=0.5); t_err.join(timeout=0.5); raise
     t_out.join(timeout=0.5); t_err.join(timeout=0.5)
     return rc, out_b.decode("utf-8", errors="replace"), err_b.decode("utf-8", errors="replace")
 
@@ -278,14 +295,15 @@ def run_python_sandbox(
         ok_test, reason_t = audit_python_ast(assert_src)
         if not ok_test:
             return SandboxResult(False, clean, "SecurityError", f"assertion {reason_t}", elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True)
-    sb_prefix = probe_os_sandbox_cmd()
-    if require_os_isolation and sb_prefix is None:
+    sb_ok = probe_os_sandbox_cmd() is not None
+    if require_os_isolation and not sb_ok:
         return SandboxResult(False, clean, "SandboxContainmentError", "OS containment backend (sandbox-exec/bwrap) unavailable; failing closed", elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True)
     full_script = clean + "\n\n" + assert_src + "\n"
     sentinel = f"__LOOM_SANDBOX_OK_{secrets.token_hex(8)}__"
-    cmd = [*(sb_prefix or ()), sys.executable, "-I", "-B", "-c", _CHILD_RUNNER, sentinel]
     try:
         with tempfile.TemporaryDirectory(prefix="loom_sb_") as empty_dir:
+            sb_prefix = _os_sandbox_prefix(empty_dir) if sb_ok else ()
+            cmd = [*(sb_prefix or ()), sys.executable, "-I", "-B", "-c", _CHILD_RUNNER, sentinel]
             rc, raw_out, raw_err = _run_bounded_proc(cmd, full_script, timeout_s, empty_dir)
     except subprocess.TimeoutExpired:
         return SandboxResult(False, clean, "TimeoutError", f"execution exceeded {timeout_s:.1f}s timeout", elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2))
@@ -362,22 +380,20 @@ def run_self_healing_code_loop(
         r = _try(st, task_prompt, k, 0.0)
         if r.passed:
             return CodeReflexTrace(fn_name, True, r.code, r, st, attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
+        if r.error_type == "SandboxContainmentError":
+            return CodeReflexTrace(fn_name, False, r.code, r, "containment_error", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
 
     # Stage 2: Traceback-driven self-repair loop on best failing candidate
     for rep_i in range(n_repair_rounds):
-        if not best_res.code or best_res.blocked_security:
-            break
-        rep_prompt = build_traceback_repair_prompt(task_prompt, best_res.code, best_res, fn_name)
-        r = _try(f"traceback_repair_{rep_i+1}", rep_prompt, 4, 0.0 if rep_i == 0 else 0.35)
-        if r.passed:
-            return CodeReflexTrace(fn_name, True, r.code, r, f"traceback_repair_{rep_i+1}", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
+        if not best_res.code or best_res.blocked_security: break
+        r = _try(f"traceback_repair_{rep_i+1}", build_traceback_repair_prompt(task_prompt, best_res.code, best_res, fn_name), 4, 0.0 if rep_i == 0 else 0.35)
+        if r.passed: return CodeReflexTrace(fn_name, True, r.code, r, f"traceback_repair_{rep_i+1}", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
+        if r.error_type == "SandboxContainmentError": return CodeReflexTrace(fn_name, False, r.code, r, "containment_error", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
 
     # Stage 3: Fast sandbox-verified temperature sampling (early-stops on first verified PASS)
     for s_i in range(n_temp_samples):
-        k_s = 4 if (s_i % 2 == 0) else 6
-        t_s = sample_temp if s_i < 3 else min(0.75, sample_temp + 0.15)
-        r = _try(f"sandbox_sample_{s_i+1}", task_prompt, k_s, t_s)
-        if r.passed:
-            return CodeReflexTrace(fn_name, True, r.code, r, "sandbox_verified_sample", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
+        r = _try(f"sandbox_sample_{s_i+1}", task_prompt, 4 if (s_i % 2 == 0) else 6, sample_temp if s_i < 3 else min(0.75, sample_temp + 0.15))
+        if r.passed: return CodeReflexTrace(fn_name, True, r.code, r, "sandbox_verified_sample", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
+        if r.error_type == "SandboxContainmentError": return CodeReflexTrace(fn_name, False, r.code, r, "containment_error", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
 
     return CodeReflexTrace(fn_name, False, best_res.code, best_res, "unsolved", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))

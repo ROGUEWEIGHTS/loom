@@ -111,6 +111,11 @@ class TestSiliconWiringPureCPU(unittest.TestCase):
             np.savez(bad_thr, direction=np.ones(8), neutral_mean=np.zeros(8), threshold=np.array([0.3, 0.4]))
             with self.assertRaises(ValueError):
                 load_silicon_cones({"alu": bad_thr}, expected_d_model=8)
+            # Extreme finite cone weights must normalize safely without overflow to zero/NaN
+            huge = cones_dir / "huge.npz"
+            np.savez(huge, direction=np.array([1e308] * 8, dtype=np.float64), neutral_mean=np.zeros(8), threshold=np.array([0.3]))
+            g_huge = load_silicon_cones({"alu": huge}, expected_d_model=8)["alu"]
+            self.assertAlmostEqual(float(np.linalg.norm(g_huge.direction)), 1.0, places=6)
 
     def test_sqlite_reserved_uri_chars_quoted_tables_and_zero_aggregate(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -154,6 +159,22 @@ class TestSiliconWiringPureCPU(unittest.TestCase):
                 deck.update_memory_b(no_mb, _CharTok(), "Detector is 480 MHz.")
             self.assertEqual(deck.facts, [])
 
+            # Key collision after reload + Fact Cone keyword-only assess_fact_epistemic (NEW-P0-01 & NEW-P1-02)
+            p2 = Path(td) / "reload.jsonl"
+            c2 = PersistentFactCache()
+            c2.upsert("fact_0001", "Fact A")
+            c2.save(p2)
+            fake_mb = types.SimpleNamespace(last_m_t=np.array([[0.65]]), last_p_null=np.array([[0.2]]))
+            m_ok = types.SimpleNamespace(mem_b=fake_mb, _fact_bank=object(), mount_fact_bank=lambda bk: 0 if bk is None else len(bk))
+            with patch("loom.native.silicon_runtime.encode_memory_b_texts", side_effect=lambda _m, _t, fs: list(fs)):
+                deck.load_fact_cache(m_ok, _CharTok(), p2)
+                deck.update_memory_b(m_ok, _CharTok(), "Fact B")
+                self.assertEqual(deck.facts, ["Fact A", "Fact B"])
+            ev = deck.assess_fact_epistemic(m_ok, 0.91, "480 MHz", entropy_nats=0.2)
+            self.assertIsNotNone(ev)
+            assert ev is not None
+            self.assertTrue(ev.startswith("FACT_HIT("))
+
     def test_serve_rejects_db_and_cli_rejects_ambiguous_router_caches(self) -> None:
         parser = build_parser()
         ns = parser.parse_args(["native", "serve", "--db", "demo.sqlite"])
@@ -186,7 +207,7 @@ class TestSiliconWiringMLX(unittest.TestCase):
         deck = SiliconCoprocessorDeck({"alu": types.SimpleNamespace(is_active=lambda h, drop_first=True: (True, 0.9))})
         deck.score_prompt = lambda m, t, txt: ({"alu": True}, {"alu": 0.9})  # type: ignore[method-assign]
 
-        # 1. Exact max_tokens enforcement on ALU injection (645498 -> 6 chars, max_tokens=3 -> <=3)
+        # 1. Exact max_tokens enforcement & length finish_reason on truncated ALU answer (NEW-P1-01)
         m1 = _SeqModel("done", tok, max_len=64)
         chunks, fin = [], None
         for d, r in stream_generate_native(m1, tok, "User: 987 * 654 =\nAssistant: ", max_tokens=3, coprocessors=deck, user_query="987 * 654 ="):
@@ -195,6 +216,12 @@ class TestSiliconWiringMLX(unittest.TestCase):
         assert fin is not None
         self.assertLessEqual(fin.tokens, 3)
         self.assertEqual("".join(chunks), "645")
+        self.assertEqual(fin.stopped_reason, "length")
+
+        # 1b. UTF-8 truncation preserves valid prefix instead of dropping it (NEW-P1-07)
+        from loom.native.stream import _emit_incremental
+        em, dl, hs = _emit_incremental("", "abc\ufffd", ())
+        self.assertEqual((em, dl, hs), ("abc", "abc", False))
 
         # 2. Stop-string holdback across injected newline + sampled "User:"
         deck_sci = SiliconCoprocessorDeck({"science": types.SimpleNamespace(is_active=lambda h, drop_first=True: (True, 0.8))})
@@ -226,13 +253,27 @@ class TestSiliconWiringMLX(unittest.TestCase):
         # Missing/None cache preserves serialized top_k=None
         self.assertIs(wrap_atlas_with_cached_router(atlas, None), atlas)
         self.assertIsNone(atlas.top_k)
-        # Corrupt or mismatched cache raises ValueError instead of setting top_k=1
+        # Corrupt or zero-rank cache raises ValueError even without scry (NEW-P2-01 & NEW-P2-06)
         with tempfile.TemporaryDirectory() as td:
             bad_rc = Path(td) / "router_cache.npz"
             np.savez(bad_rc, bases40=np.zeros((16, 16, 4)))
             with self.assertRaises(ValueError):
                 wrap_atlas_with_cached_router(atlas, bad_rc)
             self.assertIsNone(atlas.top_k)
+            zero_rc = Path(td) / "zero_rank.npz"
+            np.savez(
+                zero_rc,
+                skill_names=np.array(atlas.skill_names),
+                bases40=np.zeros((16, 16, 0), dtype=np.float32),
+                q_peel16=np.zeros((16, 16, 0), dtype=np.float32),
+                inv_chols40=np.zeros((16, 0, 0), dtype=np.float32),
+                proj_means40=np.zeros((16, 0), dtype=np.float32),
+                p_mus40=np.zeros((16,), dtype=np.float64),
+                p_sds40=np.ones((16,), dtype=np.float64),
+                t_prom16=np.array([1.5], dtype=np.float64),
+            )
+            with self.assertRaises(ValueError):
+                wrap_atlas_with_cached_router(atlas, zero_rc)
 
             # Valid cache with explicit permuted `skill_names` succeeds & binds by name
             sk_perm = list(reversed(atlas.skill_names))
@@ -320,6 +361,14 @@ class TestSiliconWiringMLX(unittest.TestCase):
                 raw_sse = r.read().decode("utf-8")
             self.assertIn("645498", raw_sse)
             self.assertIn("ALU(0.88)", raw_sse)
+            # Assistant-ending history must NOT retrigger earlier user math (NEW-P1-06)
+            body_a = json.dumps({
+                "messages": [{"role": "user", "content": "987 * 654 ="}, {"role": "assistant", "content": "645498"}],
+                "max_tokens": 8,
+            }).encode("utf-8")
+            with urlopen(Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body_a, headers={"Content-Type": "application/json"}, method="POST")) as r:
+                comp_a = json.loads(r.read().decode("utf-8"))
+            self.assertEqual(comp_a["loom_meta"]["coproc_events"], [])
         finally:
             srv.shutdown(); srv.server_close()
 

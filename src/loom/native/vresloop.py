@@ -272,7 +272,12 @@ class LoomVResLoopMLX(nn.Module):
 
     def unmount_cartridge(self, name: str) -> bool:
         self._routed_names = None; self._cart_alphas.pop(name, None)
-        if self._cart_router is not None: self._cart_router.baselines.pop(name, None)
+        if self._cart_router is not None:
+            self._cart_router.baselines.pop(name, None)
+            auto_pins = getattr(self, "_auto_pinned_carts", None)
+            if auto_pins is not None and name in auto_pins:
+                auto_pins.discard(name)
+                self._cart_router.pinned.discard(name)
         return self._cartridges.pop(name, None) is not None
 
     def list_cartridges(self) -> list[str]: return sorted(self._cartridges.keys())
