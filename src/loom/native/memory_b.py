@@ -182,6 +182,7 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
 
         def __call__(self, x_pre_pool: Any, h: Any, bank: FactBankMLX | None) -> Any:
             if bank is None or int(bank.keys.shape[-2]) == 0:
+                self.clear_aux()
                 return mx.zeros_like(h)
 
             b, t, d = h.shape

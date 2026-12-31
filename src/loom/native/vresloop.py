@@ -243,7 +243,10 @@ class LoomVResLoopMLX(nn.Module):
             self._neutral_hc0 = calibrate_router_mlx(self._cart_router, self, self._router_tok, self._neutral_hc0)
 
     def mount_fact_bank(self, source: Path | str | FactBankMLX | None) -> int:
-        if source is None: self._fact_bank = None; return 0
+        if source is None:
+            self._fact_bank = None
+            if self.mem_b is not None: self.mem_b.clear_aux()
+            return 0
         if self.mem_b is None: raise ValueError("Cannot mount Memory B fact bank on a host without Memory B")
         bank = source if isinstance(source, FactBankMLX) else load_fact_bank(source, backend="mlx")
         if bank.keys.ndim not in (2, 3) or bank.values.ndim != bank.keys.ndim or bank.keys.shape[:-1] != bank.values.shape[:-1]:
@@ -252,6 +255,7 @@ class LoomVResLoopMLX(nn.Module):
             raise ValueError(f"Fact bank dims ({int(bank.keys.shape[-1])}, {int(bank.values.shape[-1])}) != host ({self.cfg.mem_b_d_key}, {self.cfg.mem_b_d_val})")
         if bank.valid_mask is not None and tuple(bank.valid_mask.shape) != tuple(bank.keys.shape[:-1]):
             raise ValueError(f"Fact bank valid_mask shape {bank.valid_mask.shape} != {bank.keys.shape[:-1]}")
+        if bank is not self._fact_bank: self.mem_b.clear_aux()
         self._fact_bank = bank; return int(bank.keys.shape[-2])
 
     def set_eos_dial(self, vec: Any, eos_id: int, alpha: float = 1.5) -> None:

@@ -108,6 +108,35 @@ class TestEvalInstrumentation(unittest.TestCase):
         self.assertEqual(model.mem_b.pass_aux_history, [])
         self.assertIsNone(model.mem_b.s_null_override)
 
+    def test_mount_fact_bank_clears_stale_memory_b_aux(self):
+        model = _tiny_v15_model()
+        mx.random.seed(9)
+        bank_a = FactBankMLX(keys=mx.random.normal((3, 16)), values=mx.random.normal((3, 32)))
+        bank_b = FactBankMLX(keys=mx.random.normal((2, 16)), values=mx.random.normal((2, 32)))
+        model.mount_fact_bank(bank_a)
+        score_continuation_mlx(model, [4, 8, 12], [16, 20], k_loops=2, capture_mem_b=True)
+        self.assertIsNotNone(model.mem_b.last_m_t)
+        self.assertIsNotNone(model.mem_b.last_p_null)
+        self.assertIsNotNone(model.mem_b.last_aux)
+        self.assertEqual(len(model.mem_b.pass_aux_history), 2)
+
+        # Unmounting (empty bank) must clear stale reader telemetry immediately.
+        model.mount_fact_bank(None)
+        self.assertIsNone(model.mem_b.last_m_t)
+        self.assertIsNone(model.mem_b.last_p_null)
+        self.assertIsNone(model.mem_b.last_aux)
+        self.assertEqual(model.mem_b.pass_aux_history, [])
+
+        # Swapping to a new bank must also clear stale telemetry from the previous bank.
+        model.mount_fact_bank(bank_a)
+        score_continuation_mlx(model, [4, 8, 12], [16, 20], k_loops=1, capture_mem_b=True)
+        self.assertIsNotNone(model.mem_b.last_aux)
+        model.mount_fact_bank(bank_b)
+        self.assertIsNone(model.mem_b.last_m_t)
+        self.assertIsNone(model.mem_b.last_p_null)
+        self.assertIsNone(model.mem_b.last_aux)
+        self.assertEqual(model.mem_b.pass_aux_history, [])
+
     def test_dead_heads_and_memory_accounting_and_greedy(self):
         model = _tiny_v15_model()
         dh = count_dead_heads_mlx(model)
