@@ -136,7 +136,12 @@ def _normalize_pack_entry(
     for nm in carts:
         if is_chat_cartridge(nm) and nm not in pins:
             pins.append(nm)
-    return {"cartridges": carts, "pinned": pins, "description": desc}
+    out = {"cartridges": carts, "pinned": pins, "description": desc}
+    if isinstance(raw, Mapping):
+        for k_opt in ("memory_b", "silicon", "sensory", "scry_cert"):
+            if k_opt in raw and raw[k_opt]:
+                out[k_opt] = raw[k_opt]
+    return out
 
 
 def discover_packs(

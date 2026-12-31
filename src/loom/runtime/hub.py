@@ -298,6 +298,25 @@ def _cmd_pull(args: argparse.Namespace) -> None:
 
     root = args.models_dir or args.loom_dir
     verify = not args.no_verify
+    if args.cartridges and all(":" in str(t) for t in args.cartridges):
+        from loom.native.registry_schema import resolve_core_abi
+        from loom.native.registry_store import pull_registry_item, pull_registry_pack
+
+        abi = resolve_core_abi(getattr(args, "abi", None) or args.model)
+        reg = getattr(args, "registry", None)
+        out_rows = [
+            pull_registry_pack(t.split(":", 1)[1], core_abi=abi, registry=reg, loom_dir=root, hf_org=args.hf_org, verify_sha=verify)
+            if t.startswith("pack:")
+            else pull_registry_item(t.split(":", 1)[1], core_abi=abi, registry=reg, loom_dir=root, hf_org=args.hf_org, verify_sha=verify)
+            for t in args.cartridges
+        ]
+        if args.json:
+            print(json.dumps(out_rows if len(out_rows) > 1 else out_rows[0], indent=2))
+        else:
+            for r in out_rows:
+                lbl = f"pack:{r['pack_id']} ({r['n_files']} files)" if "pack_id" in r else f"{r['id']} ({len(r['files'])} files)"
+                print(f"[OK] Registry [{abi}] pulled {lbl} -> {r['registry_dir']}")
+        return
     if args.model:
         from loom.native.bundle import discover_native_cartridges, pull_native_model, resolve_native_model_spec
 
@@ -345,6 +364,8 @@ def add_pull_subcommand(sub: Any) -> None:
     p = sub.add_parser("pull", help="Download Loom-Core-350M-v1.5/v1.6 (--model) or LoomCore/key/cartridge packs from HF Hub")
     p.add_argument("cartridges", nargs="*", help="Cartridge names/slots or bundles (starter, scry, ai-research, stem-demos, blind, polyglot, chimera, comparators)")
     p.add_argument("--model", type=str, default=None, help="Pull a standalone custom native model bundle (e.g. Loom-Core-350M-v1.6, v1.6, v1.5, 350m, v1.4, v1.3, v1.2, or 150m)")
+    p.add_argument("--abi", type=str, default=None, help="Target Core ABI for registry pulls (e.g. v1.6, loom-v1.6-asymrad-d1536)")
+    p.add_argument("--registry", type=str, default=None, help="Override registry HF repo ID or local mirror directory")
     p.add_argument("--geoq4", action="store_true", help="With --model, download only the compact GeoQ4 weights + cartridges (skip full FP32)")
     p.add_argument("--json", action="store_true", help="Print machine-readable JSON output for agents/scripts")
     p.add_argument("--bundle", default="starter", choices=sorted(BUNDLES))

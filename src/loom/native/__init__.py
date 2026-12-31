@@ -1,4 +1,4 @@
-# Depends on: __future__, loom.native.{adaptive_halt,bundle,memory_b,router,sensory,stream}.
+# Depends on: __future__, loom.native.{adaptive_halt,bundle,memory_b,registry_schema,registry_store,rkey,router,sensory,stream}.
 # Provides: Public pure-CPU exports for RogueWeights custom looped Core OS (`LoomVResLoop` v1.1–v1.5) bundles, Memory B fact banks, Vision Sensory Cartridge & 1-row `<eos>` dial, Weber-Fechner cartridge routing, streaming result schema, and adaptive early halting.
 """Custom looped Core OS (`LoomVResLoop` v1.1–v1.5) bundles, Memory B, sensory cartridges, routing, and halting."""
 
@@ -49,6 +49,21 @@ from loom.native.sensory import (
     save_eos_dial,
     save_vision_cartridge,
     solve_chat_eos_dial,
+)
+from loom.native.registry_schema import (
+    CORE_ABI_SPECS, DEFAULT_CORE_ABI, MEMORY_A_SPECIES, ORGAN_KINDS,
+    build_cartridge_card, build_pack_recipe, build_registry_index, default_registry_repo,
+    format_lineage_tree, pack_v2_to_legacy_entry, read_cartridge_card, resolve_core_abi,
+    search_registry, validate_cartridge_card, validate_pack_recipe, validate_registry_index,
+)
+from loom.native.registry_store import (
+    default_registry_dir, discover_installed_registry, load_local_registry_index,
+    merge_bundle_and_registry_assets, pull_registry_index, pull_registry_item, pull_registry_pack,
+    resolve_rkeys_for_paths,
+)
+from loom.native.rkey import (
+    RKeyRecord, check_native_stack_compatibility, extract_cartridge_sketch_np,
+    format_compat_report, load_rkey, save_rkey,
 )
 from loom.native.stream import StreamResult
 

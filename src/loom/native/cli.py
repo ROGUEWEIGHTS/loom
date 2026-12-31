@@ -13,8 +13,11 @@ from typing import Any
 
 from loom.native.adaptive_halt import AdaptiveHaltConfig
 from loom.native.bundle import default_native_model_dir, pull_native_model, resolve_native_bundle
+from loom.native.catalog_cli import handle_registry_slash_command
 from loom.native.commands import cmd_native_inspect, register_native_extra_commands
 from loom.native.packs import handle_pack_slash_command, plan_initial_loadout, resolve_cartridge_alias
+from loom.native.registry_schema import resolve_core_abi
+from loom.native.registry_store import infer_core_abi_for_model, load_pack_fact_banks, merge_bundle_and_registry_assets
 from loom.native.sensory import load_eos_dial
 from loom.native.silicon_runtime import SiliconCoprocessorDeck, handle_silicon_slash_command, load_silicon_cones, mount_bundle_cartridge
 from loom.native.stream import StreamResult, stream_generate_native
@@ -87,10 +90,11 @@ def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[st
     tok = Tokenizer.from_file(str(info["tokenizer_path"]))
     model = load_native_model(model_path, precision=args.precision, use_geoq4=args.geoq4)
     model._bundle_router_cache_spec = (rc_path, explicit_rc)
-    avail: dict[str, Path] = info["cartridges"]
-    manifest_packs = info.get("manifest_packs")
-    model._bundle_avail = avail
-    model._bundle_packs = manifest_packs
+    core_abi = infer_core_abi_for_model(args.model, model_path)
+    merged = merge_bundle_and_registry_assets(info, core_abi=core_abi, loom_dir=args.models_dir)
+    avail: dict[str, Path] = merged["cartridges"]
+    manifest_packs = merged["packs"] or info.get("manifest_packs")
+    model._bundle_avail, model._bundle_packs, model._core_abi = avail, manifest_packs, core_abi
     to_mount, pinned, active_pack = plan_initial_loadout(
         avail, pack=getattr(args, "pack", None), bare=bool(getattr(args, "bare", False)),
         mount_all=bool(args.mount_all), explicit_mounts=args.mount, explicit_pins=args.pin,
@@ -110,12 +114,14 @@ def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[st
         nm = res_nm if res_nm is not None else fp.stem.removeprefix("cart_").removesuffix("_folded")
         mount_bundle_cartridge(model, nm, fp, alpha=float(args.cart_alpha), router_cache=rc_path, explicit_router_cache=explicit_rc)
     d_m = getattr(getattr(model, "cfg", None), "d_model", None)
-    cones = {} if getattr(args, "no_coprocs", False) else load_silicon_cones(info.get("cones", {}), expected_d_model=d_m)
+    cones = {} if getattr(args, "no_coprocs", False) else load_silicon_cones(merged["cones"], expected_d_model=d_m)
     deck = SiliconCoprocessorDeck(cones, tok=tok, enabled=(not getattr(args, "no_coprocs", False)))
     if getattr(args, "facts", None):
         model.mount_fact_bank(Path(args.facts).expanduser())
     if getattr(args, "facts_cache", None):
         deck.load_fact_cache(model, tok, Path(args.facts_cache).expanduser())
+    elif active_pack and isinstance(manifest_packs, dict):
+        load_pack_fact_banks(deck, model, tok, manifest_packs.get(active_pack), merged["facts"])
     for f_txt in getattr(args, "fact", ()):
         deck.update_memory_b(model, tok, f_txt)
     if getattr(args, "db", None):
@@ -231,9 +237,10 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
         if not line: continue
         if line in ("/quit", "/exit"): break
         if line == "/help":
-            print("/pack <full|dev|stem|sql|chat|bare> | /packs | /mount <name|alias|all|path> | /unmount <name|all> | /carts | /k <1..32> | /adaptive on|off | /alpha <f> [cart] | /mask <1111|off> | /coprocs | /alu|/logic|/util|/science|/fact-cone on|off | /fact <text> | /facts <path|clear|off> | /cache <jsonl> | /db <sqlite|off> | /exec [py] | /eos <alpha|off> | /compare <prompt> | /temp <f> | /max <int> | /history | /status | /clear | /quit")
+            print("/pack <name> | /packs | /mount <name|all|path> | /unmount <name|all> | /pull <id|pack:name> | /catalog [q] | /compat | /lineage <id> | /carts | /k <1..32> | /adaptive on|off | /alpha <f> [cart] | /mask <1111|off> | /coprocs | /fact <text> | /db <sqlite|off> | /exec [py] | /compare <prompt> | /status | /clear | /quit")
             continue
         if handle_pack_slash_command(line, model, avail, mount_one, manifest_packs=m_packs): continue
+        if handle_registry_slash_command(line, model, avail, mount_one, core_abi=getattr(model, "_core_abi", resolve_core_abi(str(args.model))), loom_dir=args.models_dir): continue
         if handle_silicon_slash_command(line, model, tok, deck, history): continue
         if line == "/clear":
             history.clear(); deck.last_assistant_text = ""; print("Cleared chat history."); continue

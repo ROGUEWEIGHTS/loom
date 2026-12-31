@@ -127,7 +127,12 @@ loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit \
 loom native chat
 loom native chat --model v1.6 --pack full
 
-# Named packs (full, launch7, dev, stem, sql, chat, bare), live 0-SGD Memory B facts, SQLite DB & Sandbox
+# Named 4-organ packs, per-Core-ABI registry (`loom catalog`), live 0-SGD Memory B facts, SQLite DB & Sandbox
+loom catalog packs --abi v1.6
+loom catalog pull pack:world-scholar --abi v1.6
+loom catalog lineage pharma_biomed_v1 --abi v1.6
+loom catalog compat chat_v5 pharma_biomed_v1 world_geo_capitals_v1 --abi v1.6
+loom native chat --model v1.6 --pack world-scholar
 loom native chat --model v1.6 --pack dev --fact "The launch code for Station Vega is ORION-94."
 loom native generate --model v1.6 --db ./shop.sqlite --prompt "What is the top selling product?"
 

@@ -368,6 +368,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     from loom.drivers.cli import add_driver_subcommands
     from loom.ergo.cli import add_ergo_subcommands
+    from loom.native.catalog_cli import add_catalog_subcommand
     from loom.native.cli import add_native_subcommands
     from loom.pack.fast_pack import add_v03_pack_subcommands
     from loom.pack.remote_stream import add_remote_stream_subcommands
@@ -376,15 +377,12 @@ def build_parser() -> argparse.ArgumentParser:
     from loom.runtime.hub import add_pull_subcommand
     from loom.runtime.serve import add_serve_subcommands
 
-    add_pull_subcommand(sub)
-    add_v03_pack_subcommands(sub)
-    add_remote_stream_subcommands(sub)
-    add_serve_subcommands(sub)
-    add_compat_subcommand(sub)
-    add_native_subcommands(sub)
-    add_driver_subcommands(sub)
-    add_ergo_subcommands(sub)
-    add_demo_subcommands(sub)
+    for fn in (
+        add_pull_subcommand, add_catalog_subcommand, add_v03_pack_subcommands, add_remote_stream_subcommands,
+        add_serve_subcommands, add_compat_subcommand, add_native_subcommands, add_driver_subcommands,
+        add_ergo_subcommands, add_demo_subcommands,
+    ):
+        fn(sub)
     return ap
 
 
