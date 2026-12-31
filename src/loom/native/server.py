@@ -18,6 +18,15 @@ from loom.native.stream import StreamResult, stream_generate_native
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
+def _mount_server_cartridge(model: Any, name: str, path: Path, *, alpha: float = 1.0) -> None:
+    if path.is_file() and path.with_suffix(".json").is_file():
+        from loom.native.atlas_mount import mount_bundle_cartridge
+
+        mount_bundle_cartridge(model, name, path, alpha=alpha, router_cache=getattr(model, "_bundle_router_cache", None))
+    else:
+        model.mount_cartridge(name, path, alpha=alpha)
+
+
 def format_messages_prompt(messages: list[dict[str, Any]], *, use_chat: bool = True, max_turns: int = 6) -> str:
     """Convert OpenAI `messages` array into Loom native chat format, preserving system instructions across turns."""
     if not isinstance(messages, list):
@@ -203,12 +212,13 @@ def make_native_handler(state: NativeServerState):
                 saved_alphas = dict(getattr(state.model, "_cart_alphas", {}))
                 router = getattr(state.model, "_cart_router", None)
                 saved_baselines = dict(router.baselines) if router is not None else None
+                saved_pinned = set(router.pinned) if (router is not None and hasattr(router, "pinned")) else None
                 saved_routed = getattr(state.model, "_routed_names", None)
                 saved_mask = getattr(state.model, "_cart_pass_mask", None)
                 saved_fb = getattr(state.model, "_fact_bank", None)
                 try:
                     if mount_spec is not None:
-                        state.model.mount_cartridge(mount_spec[0], mount_spec[1], alpha=mount_spec[2])
+                        _mount_server_cartridge(state.model, mount_spec[0], mount_spec[1], alpha=mount_spec[2])
                     if "unmount" in req:
                         state.model.unmount_cartridge(str(req["unmount"]))
                     if alpha_spec is not None:
@@ -221,6 +231,7 @@ def make_native_handler(state: NativeServerState):
                     if hasattr(state.model, "_cartridges"): state.model._cartridges = saved_carts
                     if hasattr(state.model, "_cart_alphas"): state.model._cart_alphas = saved_alphas
                     if router is not None and saved_baselines is not None: router.baselines = saved_baselines
+                    if router is not None and saved_pinned is not None: router.pinned = saved_pinned
                     if hasattr(state.model, "_routed_names"): state.model._routed_names = saved_routed
                     if hasattr(state.model, "_cart_pass_mask"): state.model._cart_pass_mask = saved_mask
                     if hasattr(state.model, "_fact_bank"): state.model._fact_bank = saved_fb
@@ -244,7 +255,11 @@ def make_native_handler(state: NativeServerState):
             req_stops = req.get("stop")
             extra_stops = (req_stops,) if isinstance(req_stops, str) else (tuple(str(s) for s in req_stops) if isinstance(req_stops, list) else ())
             stops = (("\nUser:", "\nUser :") if use_chat else ()) + extra_stops
-            prompt = format_messages_prompt(req.get("messages") or [], use_chat=use_chat)
+            messages = req.get("messages") or []
+            prompt = format_messages_prompt(messages, use_chat=use_chat)
+            last_user = next((str(m.get("content", "")).strip() for m in reversed(messages) if str(m.get("role", "")).lower() == "user" and str(m.get("content", "")).strip()), None)
+            uq = last_user if use_chat else None
+            deck = getattr(state.model, "_silicon_deck", None)
             p_toks = len(state.tok.encode(prompt).ids)
             cfg_max_len = getattr(getattr(state.model, "cfg", None), "max_len", None)
             if cfg_max_len is not None and (p_toks + max_tokens) > int(cfg_max_len):
@@ -267,6 +282,7 @@ def make_native_handler(state: NativeServerState):
                 saved_alphas = dict(getattr(state.model, "_cart_alphas", {}))
                 router = getattr(state.model, "_cart_router", None)
                 saved_baselines = dict(router.baselines) if router is not None else None
+                saved_pinned = set(router.pinned) if (router is not None and hasattr(router, "pinned")) else None
                 saved_routed = getattr(state.model, "_routed_names", None)
                 try:
                     if resolved_carts is not None:
@@ -276,7 +292,7 @@ def make_native_handler(state: NativeServerState):
                                 state.model.unmount_cartridge(nm)
                         for nm, p in resolved_carts:
                             if nm not in state.model.list_cartridges():
-                                state.model.mount_cartridge(nm, p)
+                                _mount_server_cartridge(state.model, nm, p)
                     if req_alpha is not None:
                         state.model.set_cartridge_alpha(None, req_alpha)
                     mounted = state.model.list_cartridges()
@@ -286,6 +302,7 @@ def make_native_handler(state: NativeServerState):
                             state.model, state.tok, prompt,
                             k_loops=k_loops, max_tokens=max_tokens, temp=temp,
                             stop_strings=stops, rep_penalty=rep_pen, pass_mask=pass_mask,
+                            coprocessors=deck, user_query=uq,
                         )
                         first_item = next(gen, None)
                         try:
@@ -318,6 +335,7 @@ def make_native_handler(state: NativeServerState):
                                 "loom_meta": {
                                     "k_loops": k_loops, "mounted_cartridges": mounted,
                                     "routed_cartridges": list(final_res.routed_names) if (final_res and final_res.routed_names) else None,
+                                    "coproc_events": list(final_res.coproc_events) if final_res else [],
                                     "tok_s": final_res.tok_s if final_res else 0.0,
                                     "ttft_ms": final_res.ttft_ms if final_res else 0.0, "donor_ram_bytes": 0,
                                 },
@@ -338,6 +356,7 @@ def make_native_handler(state: NativeServerState):
                         state.model, state.tok, prompt,
                         k_loops=k_loops, max_tokens=max_tokens, temp=temp,
                         stop_strings=stops, rep_penalty=rep_pen, pass_mask=pass_mask,
+                        coprocessors=deck, user_query=uq,
                     ):
                         if res is not None:
                             final_res = res
@@ -349,6 +368,7 @@ def make_native_handler(state: NativeServerState):
                         "loom_meta": {
                             "k_loops": k_loops, "mounted_cartridges": mounted,
                             "routed_cartridges": list(final_res.routed_names) if final_res.routed_names else None,
+                            "coproc_events": list(final_res.coproc_events),
                             "tok_s": final_res.tok_s, "ttft_ms": final_res.ttft_ms, "donor_ram_bytes": 0,
                         },
                     })
@@ -356,6 +376,7 @@ def make_native_handler(state: NativeServerState):
                     if hasattr(state.model, "_cartridges"): state.model._cartridges = saved_carts
                     if hasattr(state.model, "_cart_alphas"): state.model._cart_alphas = saved_alphas
                     if router is not None and saved_baselines is not None: router.baselines = saved_baselines
+                    if router is not None and saved_pinned is not None: router.pinned = saved_pinned
                     if hasattr(state.model, "_routed_names"): state.model._routed_names = saved_routed
 
     return Handler

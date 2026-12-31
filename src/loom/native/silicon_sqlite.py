@@ -116,6 +116,10 @@ def introspect_schema_ddl(conn: sqlite3.Connection) -> str:
     return "\n".join(ddls)
 
 
+def _quote_ident(ident: str) -> str:
+    return '"' + str(ident).replace('"', '""') + '"'
+
+
 def get_schema_catalog(conn: sqlite3.Connection) -> dict[str, list[str]]:
     """Return `{table_name: [col1, col2, ...]}` for all user tables in `conn`."""
     tables = [
@@ -126,7 +130,7 @@ def get_schema_catalog(conn: sqlite3.Connection) -> dict[str, list[str]]:
     ]
     catalog: dict[str, list[str]] = {}
     for tbl in tables:
-        cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()]
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({_quote_ident(tbl)})").fetchall()]
         catalog[tbl] = cols
     return catalog
 
@@ -261,18 +265,10 @@ def apply_nocase_equality(sql: str) -> str | None:
 
 
 def repair_empty_result_sql(sql: str) -> list[tuple[str, str]]:
-    """Candidate live-DB repairs when valid SQL returns 0 rows or NULL."""
+    """Candidate semantics-preserving case-insensitive retries when valid SQL returns 0 rows."""
     cands: list[tuple[str, str]] = []
     if nc := apply_nocase_equality(sql):
         cands.append(("nocase_retry", nc))
-    # Drop trailing hallucinated GROUP BY ... HAVING ... that emptied a valid aggregate query
-    m_gb = re.search(r"\s+GROUP\s+BY\b.*?\bHAVING\b.*$", sql, re.IGNORECASE)
-    if m_gb and re.match(r"^\s*SELECT\s+(?:COUNT|SUM|AVG|MIN|MAX)\s*\(", sql, re.IGNORECASE):
-        cands.append(("empty_result_repair", sql[: m_gb.start()].strip()))
-    # Drop hallucinated BETWEEN a AND b on an aggregate query returning NULL
-    m_btw = re.search(r"\s+WHERE\s+[A-Za-z0-9_.]+\s+BETWEEN\s+\d+\s+AND\s+\d+\s*$", sql, re.IGNORECASE)
-    if m_btw and re.match(r"^\s*SELECT\s+(?:COUNT|SUM|AVG|MIN|MAX)\s*\(", sql, re.IGNORECASE):
-        cands.append(("empty_result_repair", sql[: m_btw.start()].strip()))
     return cands
 
 
@@ -372,13 +368,11 @@ def run_sqlite_analyst_loop(
             repaired_by = "neural_retry"
             break
 
-    # 3. Live-DB empty-result / case-insensitive retry when query succeeded with 0 rows or (NULL,)
-    is_empty = res.ok and (not res.rows or (len(res.rows) == 1 and all(v is None or v == 0 for v in res.rows[0])))
-    if is_empty and allow_nocase_retry:
+    # 3. Semantics-preserving case-insensitive retry ONLY when valid SQL returned 0 rows (never overwrite valid 0/NULL aggregates)
+    if res.ok and (not res.rows) and allow_nocase_retry:
         for tag, cand_sql in repair_empty_result_sql(cur_sql):
             c_res = execute_readonly_sql(conn, cand_sql)
-            has_signal = c_res.ok and c_res.rows and not (len(c_res.rows) == 1 and all(v is None or v == 0 for v in c_res.rows[0]))
-            if has_signal:
+            if c_res.ok and c_res.rows:
                 steps.append({"stage": tag, "prev_sql": cur_sql, "error": "empty_result", "next_sql": cand_sql})
                 cur_sql, res = cand_sql, c_res
                 if repaired_by == "none":

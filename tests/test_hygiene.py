@@ -84,7 +84,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "compiler/compile.py", "compiler/harvest.py",
             "drivers/runner.py",
             "ergo/engine.py",
-            "native/cli.py", "native/commands.py", "native/memory_b.py", "native/server.py", "native/silicon_runtime.py", "native/stream.py",
+            "native/atlas_mount.py", "native/cli.py", "native/commands.py", "native/memory_b.py", "native/server.py", "native/silicon_runtime.py", "native/stream.py",
             "runtime/auto_pager.py", "runtime/cli_generate.py", "runtime/coprocessor.py",
             "runtime/dark_layer_rescue.py", "runtime/deepseek_v41_engine.py",
             "runtime/demo_backend_397b.py", "runtime/demo_backends.py",

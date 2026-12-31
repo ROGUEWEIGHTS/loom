@@ -5,10 +5,12 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from loom.native.silicon_sandbox import (
     audit_python_ast,
     extract_python_code,
+    probe_os_sandbox_cmd,
     run_python_sandbox,
     run_self_healing_code_loop,
 )
@@ -32,15 +34,26 @@ class SiliconSandboxTests(unittest.TestCase):
             self.assertFalse(res.passed)
             self.assertTrue(res.blocked_security)
 
-        inf_res = run_python_sandbox("def f():\n    while True:\n        pass\nf()", timeout_s=0.4)
+        inf_res = run_python_sandbox("def f():\n    while True:\n        pass\nf()", timeout_s=0.4, require_os_isolation=False)
         self.assertFalse(inf_res.passed)
         self.assertEqual(inf_res.error_type, "TimeoutError")
+
+    def test_fails_closed_when_os_containment_unavailable(self) -> None:
+        with patch("loom.native.silicon_sandbox.probe_os_sandbox_cmd", return_value=None):
+            res = run_python_sandbox("print(1+1)", require_os_isolation=True)
+            self.assertFalse(res.passed)
+            self.assertTrue(res.blocked_security)
+            self.assertEqual(res.error_type, "SandboxContainmentError")
+            tr = run_self_healing_code_loop("Write f.", "f", ["assert f() == 1"], lambda p, k, t: "def f(): return 1", require_os_isolation=True)
+            self.assertFalse(tr.passed)
+            self.assertEqual(tr.attempts, 0)
+            self.assertEqual(tr.solved_at_stage, "containment_unavailable")
 
     def test_extract_and_execute_valid_function(self) -> None:
         raw = "Sure! Here is the code:\n```python\ndef add(a, b):\n    return a + b\n```\nHope that helps!"
         code = extract_python_code(raw, fn_name="add")
         self.assertEqual(code, "def add(a, b):\n    return a + b")
-        res = run_python_sandbox(code, ["assert add(2, 3) == 5", "assert add(-1, 1) == 0"])
+        res = run_python_sandbox(code, ["assert add(2, 3) == 5", "assert add(-1, 1) == 0"], require_os_isolation=(probe_os_sandbox_cmd() is not None))
         self.assertTrue(res.passed)
 
     def test_self_healing_traceback_repair_loop(self) -> None:
@@ -58,6 +71,7 @@ class SiliconSandboxTests(unittest.TestCase):
             loop_depths=(4,),
             n_repair_rounds=1,
             n_temp_samples=0,
+            require_os_isolation=(probe_os_sandbox_cmd() is not None),
         )
         self.assertTrue(tr.passed)
         self.assertEqual(tr.solved_at_stage, "traceback_repair_1")
@@ -72,6 +86,7 @@ class SiliconSandboxTests(unittest.TestCase):
         tr = run_self_healing_code_loop(
             "Write sq(x).", "sq", ["assert sq(5) == 25"], depth_model,
             loop_depths=(4, 2, 6, 8), n_repair_rounds=0, n_temp_samples=0,
+            require_os_isolation=(probe_os_sandbox_cmd() is not None),
         )
         self.assertTrue(tr.passed)
         self.assertEqual(tr.solved_at_stage, "loop_depth_k8")

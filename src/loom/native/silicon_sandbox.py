@@ -1,18 +1,25 @@
-# Depends on: __future__, ast, dataclasses, re, secrets, subprocess, sys, tempfile, time, typing.
-# Provides: Zero-dependency AST-guarded isolated Python execution sandbox & Self-Healing Code Reflex Loop (`SandboxResult`, `CodeReflexTrace`, `audit_python_ast`, `extract_python_code`, `run_python_sandbox`, `build_traceback_repair_prompt`, `run_self_healing_code_loop`) for Loom-Core v1.5.
-"""AST-guarded isolated Python execution sandbox and self-healing traceback reflex loop."""
+# Depends on: __future__, ast, dataclasses, functools, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, typing.
+# Provides: Zero-dependency OS-contained & AST-guarded Python execution sandbox & Self-Healing Code Reflex Loop (`SandboxResult`, `CodeReflexTrace`, `probe_os_sandbox_cmd`, `audit_python_ast`, `extract_python_code`, `run_python_sandbox`, `build_traceback_repair_prompt`, `run_self_healing_code_loop`) with fail-closed containment.
+"""OS-contained, AST-guarded Python execution sandbox and self-healing traceback reflex loop."""
 
 from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
+import functools
+import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Callable, Sequence
+
+_DARWIN_SB_PROFILE = "(version 1)(allow default)(deny network*)(deny file-write*)"
+_MAX_PIPE_BYTES = 16384
 
 _ALLOWED_IMPORTS = frozenset({
     "math", "fractions", "decimal", "collections", "itertools", "functools",
@@ -39,12 +46,21 @@ _SAFE_MODS = {
     "operator": ("abs","add","and_","eq","floordiv","ge","gt","invert","itemgetter","le","lshift","lt","mod","mul","ne","neg","not_","or_","pos","pow","rshift","sub","truediv","xor"),
     "re": ("DOTALL","IGNORECASE","MULTILINE","compile","escape","findall","fullmatch","match","search","split","sub"),
 }
-for lim_name, vals in (("RLIMIT_CPU", (2, 2)), ("RLIMIT_FSIZE", (0, 0)), ("RLIMIT_AS", (268435456, 268435456))):
+for lim_name, vals in (("RLIMIT_CPU", (2, 2)), ("RLIMIT_FSIZE", (0, 0))):
+    lim = getattr(resource, lim_name, None)
+    if lim is None:
+        sys.stderr.write(f"SandboxContainmentError: missing mandatory {lim_name}\\n")
+        sys.exit(99)
     try:
-        lim = getattr(resource, lim_name, None)
-        if lim is not None: resource.setrlimit(lim, vals)
-    except Exception:
-        pass
+        resource.setrlimit(lim, vals)
+    except Exception as _exc:
+        sys.stderr.write(f"SandboxContainmentError: failed to enforce {lim_name}: {_exc}\\n")
+        sys.exit(99)
+try:
+    _as_lim = getattr(resource, "RLIMIT_AS", None)
+    if _as_lim is not None: resource.setrlimit(_as_lim, (268435456, 268435456))
+except Exception:
+    pass
 sys.setrecursionlimit(500)
 _real_imp = builtins.__import__
 _mod_cache = {}
@@ -182,13 +198,69 @@ def extract_python_code(raw: str, fn_name: str | None = None) -> str:
     return s.strip()
 
 
+@functools.lru_cache(maxsize=1)
+def probe_os_sandbox_cmd() -> tuple[str, ...] | None:
+    """Probe an enforceable OS-level containment wrapper (`sandbox-exec` on macOS, `bwrap` on Linux)."""
+    candidates: list[tuple[str, ...]] = []
+    if sys.platform == "darwin" and os.path.isfile("/usr/bin/sandbox-exec"):
+        candidates.append(("/usr/bin/sandbox-exec", "-p", _DARWIN_SB_PROFILE))
+    elif sys.platform.startswith("linux"):
+        bwrap = shutil.which("bwrap")
+        if bwrap:
+            candidates.append((bwrap, "--ro-bind", "/", "/", "--unshare-net", "--unshare-pid", "--die-with-parent", "--"))
+    for prefix in candidates:
+        try:
+            r = subprocess.run([*prefix, sys.executable, "-I", "-B", "-c", "pass"], capture_output=True, timeout=2.0, env={})
+            if r.returncode == 0:
+                return prefix
+        except Exception:
+            continue
+    return None
+
+
+def _run_bounded_proc(cmd: Sequence[str], stdin_text: str, timeout_s: float, cwd: str) -> tuple[int, str, str]:
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={}, cwd=cwd)
+    out_b, err_b = bytearray(), bytearray()
+
+    def _drain(pipe, buf: bytearray) -> None:
+        try:
+            while True:
+                chunk = pipe.read(4096)
+                if not chunk:
+                    break
+                if len(buf) < _MAX_PIPE_BYTES:
+                    buf.extend(chunk[: _MAX_PIPE_BYTES - len(buf)])
+        finally:
+            pipe.close()
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_b), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_b), daemon=True)
+    t_out.start(); t_err.start()
+    try:
+        assert proc.stdin is not None
+        try:
+            proc.stdin.write(stdin_text.encode("utf-8"))
+        except BrokenPipeError:
+            pass
+        finally:
+            proc.stdin.close()
+        rc = proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill(); proc.wait()
+        t_out.join(timeout=0.5); t_err.join(timeout=0.5)
+        raise
+    t_out.join(timeout=0.5); t_err.join(timeout=0.5)
+    return rc, out_b.decode("utf-8", errors="replace"), err_b.decode("utf-8", errors="replace")
+
+
 def run_python_sandbox(
     code: str,
     test_assertions: Sequence[str] = (),
     *,
     timeout_s: float = 1.5,
+    require_os_isolation: bool = True,
 ) -> SandboxResult:
-    """Run candidate Python code + assertions inside an isolated child process with AST & CPU guards."""
+    """Run candidate Python + assertions inside an OS-contained, RLIMIT-bounded child process."""
     t0 = time.perf_counter()
     clean = code.strip()
     if not clean:
@@ -196,94 +268,55 @@ def run_python_sandbox(
 
     ok_ast, reason = audit_python_ast(clean)
     if not ok_ast:
-        return SandboxResult(
-            False, clean, "SecurityError", reason,
-            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True,
-        )
-
-    # Check syntax locally first for crisp line-level SyntaxError reporting
+        return SandboxResult(False, clean, "SecurityError", reason, elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True)
     try:
         ast.parse(clean)
     except SyntaxError as exc:
-        return SandboxResult(
-            False, clean, "SyntaxError", f"line {exc.lineno}: {exc.msg}",
-            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-        )
-
+        return SandboxResult(False, clean, "SyntaxError", f"line {exc.lineno}: {exc.msg}", elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2))
     assert_src = "\n".join(test_assertions)
     if assert_src.strip():
         ok_test, reason_t = audit_python_ast(assert_src)
         if not ok_test:
-            return SandboxResult(
-                False, clean, "SecurityError", f"assertion {reason_t}",
-                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True,
-            )
-
+            return SandboxResult(False, clean, "SecurityError", f"assertion {reason_t}", elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True)
+    sb_prefix = probe_os_sandbox_cmd()
+    if require_os_isolation and sb_prefix is None:
+        return SandboxResult(False, clean, "SandboxContainmentError", "OS containment backend (sandbox-exec/bwrap) unavailable; failing closed", elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True)
     full_script = clean + "\n\n" + assert_src + "\n"
     sentinel = f"__LOOM_SANDBOX_OK_{secrets.token_hex(8)}__"
+    cmd = [*(sb_prefix or ()), sys.executable, "-I", "-B", "-c", _CHILD_RUNNER, sentinel]
     try:
         with tempfile.TemporaryDirectory(prefix="loom_sb_") as empty_dir:
-            proc = subprocess.run(
-                [sys.executable, "-I", "-c", _CHILD_RUNNER, sentinel],
-                input=full_script,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                env={},
-                cwd=empty_dir,
-            )
+            rc, raw_out, raw_err = _run_bounded_proc(cmd, full_script, timeout_s, empty_dir)
     except subprocess.TimeoutExpired:
-        return SandboxResult(
-            False, clean, "TimeoutError", f"execution exceeded {timeout_s:.1f}s timeout",
-            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-        )
+        return SandboxResult(False, clean, "TimeoutError", f"execution exceeded {timeout_s:.1f}s timeout", elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2))
 
     dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    raw_out = proc.stdout or ""
-    if proc.returncode == 0 and sentinel in raw_out:
+    if rc == 0 and sentinel in raw_out:
         user_out = raw_out.split(sentinel, 1)[0].strip()[:400]
         return SandboxResult(True, clean, stdout=user_out, elapsed_ms=dt_ms)
-    if proc.returncode == 0:
+    if rc == 0:
         return SandboxResult(False, clean, "EarlyExitError", "sandbox exited before assertions completed", elapsed_ms=dt_ms)
 
-    err_lines = [ln.strip() for ln in (proc.stderr or "")[:4096].strip().splitlines() if ln.strip()]
+    err_lines = [ln.strip() for ln in raw_err[:4096].strip().splitlines() if ln.strip()]
     last_line = err_lines[-1] if err_lines else "RuntimeError: non-zero exit"
     err_type = last_line.split(":", 1)[0].strip() if ":" in last_line else last_line
-    # Include the failing assertion line if present
     failing_ctx = next((ln for ln in reversed(err_lines[:-1]) if "assert " in ln or "line " in ln), "")
     msg = f"{last_line} ({failing_ctx})" if failing_ctx else last_line
-    return SandboxResult(False, clean, err_type, msg[:240], stdout=proc.stdout.strip()[:200], elapsed_ms=dt_ms)
+    is_sec = err_type in ("SecurityError", "SandboxContainmentError")
+    return SandboxResult(False, clean, err_type, msg[:240], stdout=raw_out.strip()[:200], elapsed_ms=dt_ms, blocked_security=is_sec)
 
 
-def build_traceback_repair_prompt(
-    task_prompt: str,
-    failed_code: str,
-    result: SandboxResult,
-    fn_name: str,
-) -> str:
+def build_traceback_repair_prompt(task_prompt: str, failed_code: str, result: SandboxResult, fn_name: str) -> str:
     """Build a compact, concrete traceback-repair prompt for Loom-Core v1.5."""
     err_summary = f"{result.error_type}: {result.error_msg}" if result.error_msg else (result.error_type or "Error")
-    return (
-        f"{task_prompt}\n"
-        f"Previous buggy attempt:\n```python\n{failed_code}\n```\n"
-        f"Python sandbox error: {err_summary}\n"
-        f"Write the corrected Python function `{fn_name}`:\n```python\n"
-    )
+    return f"{task_prompt}\nPrevious buggy attempt:\n```python\n{failed_code}\n```\nPython sandbox error: {err_summary}\nWrite the corrected Python function `{fn_name}`:\n```python\n"
 
 
 def _rank_failure(res: SandboxResult) -> int:
     """Prefer runtime/assertion failures over empty/syntax failures as repair seeds."""
-    if res.passed:
-        return 100
-    if res.blocked_security or res.error_type == "EmptyCodeError":
-        return 0
-    if res.error_type == "SyntaxError":
-        return 1
-    if res.error_type == "TimeoutError":
-        return 2
-    if res.error_type == "AssertionError":
-        return 4
-    return 3
+    if res.passed: return 100
+    if res.blocked_security or res.error_type == "EmptyCodeError": return 0
+    return {"SyntaxError": 1, "TimeoutError": 2, "AssertionError": 4}.get(res.error_type or "", 3)
 
 
 def run_self_healing_code_loop(
@@ -296,9 +329,13 @@ def run_self_healing_code_loop(
     n_repair_rounds: int = 2,
     n_temp_samples: int = 6,
     sample_temp: float = 0.55,
+    require_os_isolation: bool = True,
 ) -> CodeReflexTrace:
     """Closed-loop multi-depth + traceback-repair + sandbox-verified sampling reflex."""
     t0 = time.perf_counter()
+    if require_os_isolation and probe_os_sandbox_cmd() is None:
+        err = SandboxResult(False, "", "SandboxContainmentError", "OS containment backend unavailable; failing closed", blocked_security=True)
+        return CodeReflexTrace(fn_name, False, "", err, "containment_unavailable", 0, round((time.perf_counter() - t0) * 1000.0, 1))
     attempts = 0
     stage_log: list[dict[str, str]] = []
     seen_codes: set[str] = set()
@@ -313,7 +350,7 @@ def run_self_healing_code_loop(
             res = SandboxResult(False, code, "DuplicateCandidate", "already tested")
         else:
             seen_codes.add(code)
-            res = run_python_sandbox(code, visible_tests)
+            res = run_python_sandbox(code, visible_tests, require_os_isolation=require_os_isolation)
         stage_log.append({"stage": stage, "k": str(k), "temp": str(temp), "ok": str(res.passed), "err": f"{res.error_type or 'OK'}: {(res.error_msg or '')[:80]}"})
         if _rank_failure(res) > _rank_failure(best_res) or (res.passed and not best_res.passed):
             best_res = res

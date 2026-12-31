@@ -1,4 +1,4 @@
-# Depends on: __future__, dataclasses, hashlib, math, typing, mlx.core, mlx.nn, numpy, scry.open_set_router_math.
+# Depends on: __future__, dataclasses, hashlib, math, typing, mlx.core, mlx.nn, numpy, scry.open_set_router_math, loom.native.mlx_hooks.
 # Provides: Pure-MLX Open-Set Arbitrary-M Abstract Knowledge Router (`ExpertRouteRecord`, `OpenSetRouteDecision`, `extract_loop0_prewrite_tap`, `OpenSetAtlasRouterMLX`) with zero M-indexed trainable params, O(1) hot-plug mount/unmount, contiguous batched Stage-1 scoring, Stage-2 pairwise residual reranking, Dual-Gate NULL abstention, and bit-exact loop-0 request latching.
 """Open-Set Arbitrary-M Abstract Knowledge Router in pure MLX (hot-pluggable, zero M-indexed weights)."""
 
@@ -13,6 +13,7 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
+from loom.native.mlx_hooks import extract_loop0_prewrite_tap
 from scry.open_set_router_math import (
     multiplicity_threshold_z,
     pairwise_residual_rerank,
@@ -79,21 +80,6 @@ class OpenSetRouteDecision:
 
 def _trim_bos(arr: np.ndarray, drop_first: bool = True) -> np.ndarray:
     return arr[1:] if (drop_first and arr.shape[0] > 1) else arr
-
-
-def extract_loop0_prewrite_tap(model: Any, ids: mx.array) -> tuple[mx.array, mx.array]:
-    """Extract bit-exact `(x_pre_norm, hc_0)` at the loop-0 pre-cartridge insertion point."""
-    x, v0 = model.embed(ids), None
-    for layer in model.prelude:
-        x, v0, _ = layer(x, model._cos, model._sin, 0, v0, None)
-    x_pre = x
-    x_pre_n = model.cart_norm(x_pre)
-    h = x + model.prelude_mix * (x_pre - x)
-    for layer in model.core:
-        h, v0, _ = layer(h, model._cos, model._sin, 0, v0, None)
-    hc0 = model.cart_norm(h)
-    mx.eval(x_pre_n, hc0)
-    return x_pre_n, hc0
 
 
 class OpenSetAtlasRouterMLX(nn.Module):

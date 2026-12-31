@@ -195,18 +195,29 @@ class PersistentFactCache:
         lines = [json.dumps(self._records[k], ensure_ascii=False) for k in self._order]
         path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
-    def load(self, path: Path) -> int:
+    def clear(self) -> None:
         self._records.clear()
         self._order.clear()
-        for ln in path.read_text(encoding="utf-8").splitlines():
-            ln = ln.strip()
+
+    def load(self, path: Path) -> int:
+        new_records: dict[str, dict[str, str]] = {}
+        new_order: list[str] = []
+        raw_lines = path.read_text(encoding="utf-8").splitlines()
+        for idx, raw_ln in enumerate(raw_lines, 1):
+            ln = raw_ln.strip()
             if not ln:
                 continue
             obj = json.loads(ln)
-            k = str(obj["key"]).strip()
-            if k not in self._records:
-                self._order.append(k)
-            self._records[k] = obj
+            if not isinstance(obj, dict) or not isinstance(obj.get("key"), str) or not isinstance(obj.get("fact"), str):
+                raise ValueError(f"Malformed fact cache JSONL at line {idx}: expected object with string 'key' and 'fact'")
+            k, f_txt = obj["key"].strip(), obj["fact"].strip()
+            if not k or not f_txt:
+                raise ValueError(f"Empty 'key' or 'fact' in fact cache JSONL at line {idx}")
+            if k not in new_records:
+                new_order.append(k)
+            new_records[k] = {**{str(a): str(b) for a, b in obj.items()}, "key": k, "fact": f_txt}
+        self._records = new_records
+        self._order = new_order
         return len(self._order)
 
 

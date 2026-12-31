@@ -1,19 +1,31 @@
-# Depends on: __future__, pathlib, tempfile, unittest, numpy, loom.cli, loom.native.{bundle,silicon_alu,silicon_runtime,stream}.
-# Provides: Pure-CPU and optional-MLX unit tests verifying Silicon Co-Processor cone discovery in `bundle.py`, `SiliconCoprocessorDeck` dispatch/slash commands, CLI flag parsing, and live `stream_generate_native` co-processor injection.
-"""Unit tests for Silicon Co-Processor wiring in `loom native`."""
+# Depends on: __future__, http.server, json, pathlib, sqlite3, sys, tempfile, threading, unittest, urllib.request, numpy, loom.cli, loom.native.{atlas_mount,bundle,commands,server,silicon_alu,silicon_oracle_cache,silicon_runtime,silicon_sqlite,stream}.
+# Provides: Pure-CPU and real-MLX regression tests for Silicon Co-Processor wiring (cone validation, budget/max_len enforcement, stop-string holdback, multi-turn isolation, zero-aggregate SQLite preservation, URI escaping, Memory B single-store persistence, Atlas16 strict cache validation, SSE/JSON server parity, and real tiny-MLX chunk-vs-token KV parity).
+"""Comprehensive regression tests for Silicon Co-Processor & Atlas16 wiring in `loom native`."""
 
 from __future__ import annotations
 
+from http.server import HTTPServer
+import json
 from pathlib import Path
+import sqlite3
+import sys
 import tempfile
+import threading
+import types
 import unittest
+from unittest.mock import patch
+from urllib.request import Request, urlopen
 
 import numpy as np
 
 from loom.cli import build_parser
+from loom.native.atlas_mount import wrap_atlas_with_cached_router
 from loom.native.bundle import discover_silicon_cones, resolve_native_bundle
-from loom.native.silicon_alu import GeometricConeGate
+from loom.native.commands import cmd_native_serve
+from loom.native.server import NativeServerState, make_native_handler
+from loom.native.silicon_oracle_cache import PersistentFactCache
 from loom.native.silicon_runtime import SiliconCoprocessorDeck, handle_silicon_slash_command, load_silicon_cones
+from loom.native.silicon_sqlite import run_sqlite_analyst_loop
 from loom.native.stream import StreamResult, stream_generate_native
 
 try:
@@ -23,126 +35,293 @@ except ImportError:
     HAS_MLX = False
 
 
-class _MockGate:
-    def __init__(self, active: bool, score: float = 0.85) -> None:
-        self._active = active
-        self._score = score
+class _CharTok:
+    """Deterministic single-char tokenizer for strict budget, stop-string, and KV parity tests."""
 
-    def is_active(self, h_tap: np.ndarray, *, drop_first: bool = True) -> tuple[bool, float]:
-        return self._active, self._score
+    def __init__(self) -> None:
+        self._chars = ["<eos>"] + [chr(i) for i in range(32, 127)] + ["\n"]
+        self._c2i = {c: i for i, c in enumerate(self._chars)}
+
+    def token_to_id(self, s: str) -> int | None:
+        return self._c2i.get(s)
+
+    def encode(self, s: str):
+        ids = [self._c2i.get(ch, 1) for ch in s]
+        return types.SimpleNamespace(ids=ids)
+
+    def decode(self, ids: list[int]) -> str:
+        return "".join(self._chars[int(i)] for i in ids if 0 <= int(i) < len(self._chars))
+
+
+class _SeqModel:
+    def __init__(self, emit_str: str, tok: _CharTok, *, max_len: int = 256) -> None:
+        self.core = [None]
+        self.cfg = types.SimpleNamespace(max_len=max_len, d_model=16)
+        self._cartridges: dict = {}
+        self._cart_alphas: dict = {}
+        self._cart_router = None
+        self._routed_names = None
+        self.mem_b = None
+        self.last_halt_trace = None
+        self.last_route_decision = None
+        self._seq = list(tok.encode(emit_str).ids) + [0]
+        self._pos = 0
+        self.vocab_n = len(tok._chars)
+
+    def list_cartridges(self) -> list[str]:
+        return sorted(self._cartridges.keys())
+
+    def mount_fact_bank(self, bank) -> int:
+        self._fact_bank = bank
+        return 0 if bank is None else 1
+
+    def __call__(self, ids, **kwargs):
+        t = int(ids.shape[1])
+        if kwargs.get("cache") is not None:
+            kwargs["cache"].offset += t
+            if kwargs["cache"].offset > self.cfg.max_len:
+                raise ValueError("Context length overflow")
+        nxt = self._seq[min(self._pos, len(self._seq) - 1)]
+        self._pos += 1
+        arr = np.full((1, t, self.vocab_n), -5.0, dtype=np.float32)
+        arr[0, -1, nxt] = 10.0
+        return mx.array(arr)
 
 
 class TestSiliconWiringPureCPU(unittest.TestCase):
-    def test_discover_and_load_silicon_cones(self) -> None:
+    def test_cone_discovery_and_strict_validation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            cones_dir = root / "cones"
-            cones_dir.mkdir()
+            cones_dir = root / "cones"; cones_dir.mkdir()
             (root / "tokenizer.json").write_text("{}", encoding="utf-8")
             (root / "weights_fp32.safetensors").write_bytes(b"")
-            for kind in ("alu", "logic", "util", "science", "fact"):
-                np.savez(
-                    cones_dir / f"silicon_{kind}_cone_v15.npz",
-                    direction=np.ones(8, dtype=np.float64) / np.sqrt(8.0),
-                    neutral_mean=np.zeros(8, dtype=np.float64),
-                    threshold=np.array([0.33], dtype=np.float64),
-                )
+            np.savez(cones_dir / "silicon_alu_cone_v15.npz", direction=np.ones(8), neutral_mean=np.zeros(8), threshold=np.array([0.3]))
+            np.savez(cones_dir / "silicon_rogue_cone_v15.npz", direction=np.ones(8), neutral_mean=np.zeros(8), threshold=np.array([0.3]))
             found = discover_silicon_cones(cones_dir)
-            self.assertEqual(sorted(found.keys()), ["alu", "fact", "logic", "science", "util"])
-            info = resolve_native_bundle(root)
-            self.assertEqual(sorted(info["cones"].keys()), ["alu", "fact", "logic", "science", "util"])
-            loaded = load_silicon_cones(found)
-            self.assertIsInstance(loaded["alu"], GeometricConeGate)
-            self.assertAlmostEqual(loaded["alu"].threshold, 0.33, places=5)
+            self.assertEqual(list(found.keys()), ["alu"])
+            loaded = load_silicon_cones(found, expected_d_model=8)
+            self.assertAlmostEqual(loaded["alu"].threshold, 0.3, places=5)
+            with self.assertRaises(ValueError):
+                load_silicon_cones(found, expected_d_model=16)
+            bad_p = cones_dir / "bad.npz"
+            np.savez(bad_p, direction=np.array([np.nan] * 8), neutral_mean=np.zeros(8), threshold=np.array([0.3]))
+            with self.assertRaises(ValueError):
+                load_silicon_cones({"alu": bad_p}, expected_d_model=8)
+            bad_thr = cones_dir / "bad_thr.npz"
+            np.savez(bad_thr, direction=np.ones(8), neutral_mean=np.zeros(8), threshold=np.array([0.3, 0.4]))
+            with self.assertRaises(ValueError):
+                load_silicon_cones({"alu": bad_thr}, expected_d_model=8)
 
-    def test_deck_probe_triggers_and_slash_commands(self) -> None:
-        deck = SiliconCoprocessorDeck(
-            {"alu": _MockGate(True), "util": _MockGate(True), "science": _MockGate(True), "logic": _MockGate(True)},
-        )
-        hit_alu = deck.probe_trigger("What is 987 * 654 =", {"alu": True}, is_user_query=True)
-        self.assertIsNotNone(hit_alu)
-        assert hit_alu is not None
-        self.assertEqual(hit_alu[0], "alu")
-        self.assertIn("645498", hit_alu[1])
+    def test_sqlite_reserved_uri_chars_quoted_tables_and_zero_aggregate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_p = Path(td) / "sales?2024#v1%20.sqlite"
+            c = sqlite3.connect(str(db_p))
+            c.executescript('CREATE TABLE "odd""sales" (yr INTEGER, amt INTEGER); INSERT INTO "odd""sales" VALUES (2019, 100);')
+            c.commit(); c.close()
+            deck = SiliconCoprocessorDeck()
+            self.addCleanup(deck.close)
+            attached = deck.attach_db(str(db_p))
+            self.assertEqual(attached, str(db_p.resolve()))
+            # Previous connection preserved if replacement fails
+            with self.assertRaises(FileNotFoundError):
+                deck.attach_db(str(Path(td) / "missing.sqlite"))
+            self.assertEqual(deck.db_path, str(db_p.resolve()))
+            # Valid zero aggregate must NOT be broadened to 1
+            tr = run_sqlite_analyst_loop(
+                deck.db_conn,
+                "Count sales between 2024 and 2025",
+                lambda _p: 'SELECT COUNT(*) FROM "odd""sales" WHERE yr BETWEEN 2024 AND 2025',
+            )
+            self.assertTrue(tr.result.ok)
+            self.assertEqual(tr.result.rows, ((0,),))
+            self.assertEqual(tr.repaired_by, "none")
 
-        hit_sci = deck.probe_trigger("What is the molar mass of H2O?", {"science": True}, is_user_query=True)
-        self.assertIsNotNone(hit_sci)
-        assert hit_sci is not None
-        self.assertEqual(hit_sci[0], "science")
-        self.assertIn("18.015", hit_sci[1])
+    def test_fact_cache_transactional_load_and_unsupported_host_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "cache.jsonl"
+            cache = PersistentFactCache()
+            cache.upsert("k1", "Detector is 480 MHz.")
+            cache.save(p)
+            bad = Path(td) / "bad.jsonl"
+            bad.write_text('{"key": "k2", "fact": "ok"}\nnot-json\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cache.load(bad)
+            self.assertEqual(cache.all_facts(), ["Detector is 480 MHz."])
 
-        self.assertTrue(handle_silicon_slash_command("/alu off", None, None, deck, []))
-        self.assertFalse(deck.enabled["alu"])
-        self.assertTrue(handle_silicon_slash_command("/exec print(6*7)", None, None, deck, []))
-        self.assertFalse(handle_silicon_slash_command("hello world", None, None, deck, []))
+            deck = SiliconCoprocessorDeck()
+            no_mb = types.SimpleNamespace(mem_b=None, mount_fact_bank=lambda _b: 0)
+            with self.assertRaises(ValueError):
+                deck.update_memory_b(no_mb, _CharTok(), "Detector is 480 MHz.")
+            self.assertEqual(deck.facts, [])
 
-    def test_cli_parses_coproc_and_memory_b_flags(self) -> None:
+    def test_serve_rejects_db_and_cli_rejects_ambiguous_router_caches(self) -> None:
         parser = build_parser()
-        ns = parser.parse_args([
-            "native", "generate", "--model", "v1.5", "--mount-all",
-            "--fact", "The secret code of Project Zephyr is 9941.",
-            "--db", "demo.sqlite", "--code-fn", "add", "--code-test", "assert add(1,2)==3",
-            "--prompt", "test",
-        ])
-        self.assertTrue(ns.mount_all)
-        self.assertEqual(ns.fact, ["The secret code of Project Zephyr is 9941."])
-        self.assertEqual(ns.db, "demo.sqlite")
-        self.assertEqual(ns.code_fn, "add")
+        ns = parser.parse_args(["native", "serve", "--db", "demo.sqlite"])
+        with self.assertRaises(ValueError):
+            cmd_native_serve(ns, lambda _a: (None, None, {}))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td); carts = root / "cartridges"; carts.mkdir()
+            (carts / "a.safetensors").write_bytes(b"")
+            (carts / "a.json").write_text('{"kind":"dense_balsort"}', encoding="utf-8")
+            (carts / "router_cache_1.npz").write_bytes(b"")
+            (carts / "router_cache_2.npz").write_bytes(b"")
+            info = resolve_native_bundle(root)
+            self.assertTrue(info["router_cache_ambiguous"])
+            self.assertIsNone(info["router_cache"])
+
+    def test_slash_command_recovery_on_malformed_jsonl(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bad = Path(td) / "corrupt.jsonl"
+            bad.write_text("{bad json\n", encoding="utf-8")
+            deck = SiliconCoprocessorDeck()
+            consumed = handle_silicon_slash_command(f"/cache {bad}", None, None, deck, [])
+            self.assertTrue(consumed)
+            self.assertEqual(deck.facts, [])
 
 
 @unittest.skipUnless(HAS_MLX, "mlx not installed")
-class TestSiliconStreamInjectionMLX(unittest.TestCase):
-    def test_stream_generate_native_injects_coproc_hit(self) -> None:
-        class _Tok:
-            def token_to_id(self, s: str):
-                return 0 if s == "<eos>" else None
+class TestSiliconWiringMLX(unittest.TestCase):
+    def test_budget_max_len_stop_holdback_and_multiturn_isolation(self) -> None:
+        tok = _CharTok()
+        deck = SiliconCoprocessorDeck({"alu": types.SimpleNamespace(is_active=lambda h, drop_first=True: (True, 0.9))})
+        deck.score_prompt = lambda m, t, txt: ({"alu": True}, {"alu": 0.9})  # type: ignore[method-assign]
 
-            def encode(self, s: str):
-                class _E:
-                    ids = [1] if "645498" not in s else [2]
-                return _E()
+        # 1. Exact max_tokens enforcement on ALU injection (645498 -> 6 chars, max_tokens=3 -> <=3)
+        m1 = _SeqModel("done", tok, max_len=64)
+        chunks, fin = [], None
+        for d, r in stream_generate_native(m1, tok, "User: 987 * 654 =\nAssistant: ", max_tokens=3, coprocessors=deck, user_query="987 * 654 ="):
+            if d: chunks.append(d)
+            if r is not None: fin = r
+        assert fin is not None
+        self.assertLessEqual(fin.tokens, 3)
+        self.assertEqual("".join(chunks), "645")
 
-            def decode(self, ids: list[int]) -> str:
-                return "".join("645498" if i == 2 else "x" for i in ids)
+        # 2. Stop-string holdback across injected newline + sampled "User:"
+        deck_sci = SiliconCoprocessorDeck({"science": types.SimpleNamespace(is_active=lambda h, drop_first=True: (True, 0.8))})
+        deck_sci.score_prompt = lambda m, t, txt: ({"science": True}, {"science": 0.8})  # type: ignore[method-assign]
+        m2 = _SeqModel("XUser: next", tok, max_len=128)
+        chunks2, fin2 = [], None
+        for d, r in stream_generate_native(m2, tok, "Molar mass of H2O =", max_tokens=32, stop_strings=("\nUser:",), coprocessors=deck_sci):
+            if d: chunks2.append(d)
+            if r is not None: fin2 = r
+        assert fin2 is not None
+        self.assertEqual(fin2.stopped_reason, "stop")
+        self.assertEqual("".join(chunks2), " 18.015 g/mol")
+        self.assertFalse("".join(chunks2).endswith("\n"))
 
-        class _Model:
-            core = [None]
-            _cartridges: dict = {}
-            last_halt_trace = None
-            last_route_decision = None
+        # 3. Prior chat turn must NOT contaminate current-turn trigger scanning
+        m3 = _SeqModel("Then x = ok", tok, max_len=128)
+        hist_prompt = "User: 2 + 2 =\nAssistant: 4\nUser: Continue\nAssistant: "
+        _, fin3 = "", None
+        for _, r in stream_generate_native(m3, tok, hist_prompt, max_tokens=12, coprocessors=deck, user_query="Continue"):
+            if r is not None: fin3 = r
+        assert fin3 is not None
+        self.assertEqual(fin3.coproc_events, ())
 
-            def __call__(self, ids, **kwargs):
-                arr = np.full((1, int(ids.shape[1]), 4), -5.0, dtype=np.float32)
-                arr[0, -1, 0] = 10.0
-                return mx.array(arr)
+    def test_atlas16_no_silent_fallback_and_scry_free_cone_tap(self) -> None:
+        from loom.native.tucker_cartridge import SharedReadAtlasMLX
+        from loom.native.vresloop import LoomVResLoopMLX, VResLoopMLXConfig
 
-        class _Deck:
-            digit_mask_ids = None
+        atlas = SharedReadAtlasMLX(16, 4, {f"s{i}": (4, 4, 8) for i in range(16)}, top_k=None)
+        # Missing/None cache preserves serialized top_k=None
+        self.assertIs(wrap_atlas_with_cached_router(atlas, None), atlas)
+        self.assertIsNone(atlas.top_k)
+        # Corrupt or mismatched cache raises ValueError instead of setting top_k=1
+        with tempfile.TemporaryDirectory() as td:
+            bad_rc = Path(td) / "router_cache.npz"
+            np.savez(bad_rc, bases40=np.zeros((16, 16, 4)))
+            with self.assertRaises(ValueError):
+                wrap_atlas_with_cached_router(atlas, bad_rc)
+            self.assertIsNone(atlas.top_k)
 
-            def has_active_cones(self) -> bool:
-                return True
+            # Valid cache with explicit permuted `skill_names` succeeds & binds by name
+            sk_perm = list(reversed(atlas.skill_names))
+            ok_rc = Path(td) / "ok_router_cache.npz"
+            np.savez(
+                ok_rc,
+                skill_names=np.array(sk_perm),
+                bases40=np.ones((16, 16, 4), dtype=np.float32) * 0.1,
+                q_peel16=np.ones((16, 16, 4), dtype=np.float32) * 0.1,
+                inv_chols40=np.broadcast_to(np.eye(4, dtype=np.float32), (16, 4, 4)).copy(),
+                proj_means40=np.zeros((16, 4), dtype=np.float32),
+                p_mus40=np.zeros((16,), dtype=np.float64),
+                p_sds40=np.ones((16,), dtype=np.float64),
+                t_prom16=np.array([1.5], dtype=np.float64),
+            )
+            try:
+                import scry as _sc  # noqa: F401
+                wrapped = wrap_atlas_with_cached_router(atlas, ok_rc)
+                self.assertEqual(tuple(wrapped.expert_names), tuple(atlas.skill_names))
+            except ImportError:
+                with self.assertRaises(ImportError):
+                    wrap_atlas_with_cached_router(atlas, ok_rc)
 
-            def score_prompt(self, model, tok, text: str):
-                return {"alu": True}, {"alu": 0.91}
+        # Cone scoring must succeed without `scry` installed
+        cfg = VResLoopMLXConfig(vocab_size=128, d_model=16, n_heads=2, n_kv_heads=1, core_layers=1, d_ff=32, d_ff_core=32, max_len=64)
+        model = LoomVResLoopMLX(cfg)
+        deck = SiliconCoprocessorDeck({"alu": types.SimpleNamespace(is_active=lambda h, drop_first=True: (True, 0.77))})
+        with patch.dict(sys.modules, {"scry": None, "scry.open_set_router_math": None}):
+            act, sc = deck.score_prompt(model, _CharTok(), "2 + 2 =")
+        self.assertEqual(act, {"alu": True})
+        self.assertEqual(sc, {"alu": 0.77})
 
-            def probe_trigger(self, probe_txt, active_cones, *, is_user_query=False, stop_strings=()):
-                return ("alu", "645498") if is_user_query else None
+    def test_real_tiny_mlx_injected_chunk_vs_token_kv_parity(self) -> None:
+        from loom.native.kv_cache import VResLoopKVCacheMLX
+        from loom.native.vresloop import LoomVResLoopMLX, VResLoopMLXConfig
 
-        chunks: list[str] = []
-        final: StreamResult | None = None
-        for d, r in stream_generate_native(
-            _Model(), _Tok(), "User: 987 * 654 =\nAssistant: ",
-            k_loops=1, max_tokens=8, stop_strings=("\nUser:",),
-            coprocessors=_Deck(), user_query="987 * 654 =",
-        ):
-            if d:
-                chunks.append(d)
-            if r is not None:
-                final = r
-        self.assertEqual("".join(chunks), "645498")
-        assert final is not None
-        self.assertEqual(final.stopped_reason, "coproc")
-        self.assertEqual(final.coproc_events, ("ALU(0.91)",))
+        cfg = VResLoopMLXConfig(vocab_size=128, d_model=16, n_heads=2, n_kv_heads=1, core_layers=1, d_ff=32, d_ff_core=32, max_len=64)
+        model = LoomVResLoopMLX(cfg)
+        tok = _CharTok()
+        prompt_ids = tok.encode("2+2=").ids
+        inj_ids = tok.encode(" 4").ids
+        # Exact FP32 parity on mx.cpu (no Metal GEMM/GEMV TF32 split)
+        with mx.stream(mx.cpu):
+            c_chunk = VResLoopKVCacheMLX(n_core=1, k_loops=2)
+            c_tok = VResLoopKVCacheMLX(n_core=1, k_loops=2)
+            model(mx.array([prompt_ids], dtype=mx.int32), k_loops=2, cache=c_chunk)
+            lg_chunk = model(mx.array([inj_ids], dtype=mx.int32), k_loops=2, cache=c_chunk)
+            model(mx.array([prompt_ids], dtype=mx.int32), k_loops=2, cache=c_tok)
+            lg_tok = None
+            for tid in inj_ids:
+                lg_tok = model(mx.array([[tid]], dtype=mx.int32), k_loops=2, cache=c_tok)
+            assert lg_tok is not None
+            mx.eval(lg_chunk, lg_tok)
+            diff_cpu = float(mx.max(mx.abs(lg_chunk[:, -1, :] - lg_tok[:, -1, :])).item())
+            self.assertLess(diff_cpu, 1e-4)
+        # Also verify Metal full-prefill vs prefill+injected-chunk parity
+        c_full = VResLoopKVCacheMLX(n_core=1, k_loops=2)
+        c_gpu = VResLoopKVCacheMLX(n_core=1, k_loops=2)
+        lg_full = model(mx.array([prompt_ids + inj_ids], dtype=mx.int32), k_loops=2, cache=c_full)
+        model(mx.array([prompt_ids], dtype=mx.int32), k_loops=2, cache=c_gpu)
+        lg_gpu = model(mx.array([inj_ids], dtype=mx.int32), k_loops=2, cache=c_gpu)
+        mx.eval(lg_full, lg_gpu)
+        self.assertLess(float(mx.max(mx.abs(lg_full[:, -1, :] - lg_gpu[:, -1, :])).item()), 1e-4)
+
+    def test_server_sse_and_json_coprocessor_parity(self) -> None:
+        tok = _CharTok()
+        model = _SeqModel("x", tok, max_len=128)
+        deck = SiliconCoprocessorDeck({"alu": types.SimpleNamespace(is_active=lambda h, drop_first=True: (True, 0.88))})
+        deck.score_prompt = lambda m, t, txt: ({"alu": True}, {"alu": 0.88})  # type: ignore[method-assign]
+        model._silicon_deck = deck
+        state = NativeServerState(model, tok, {}, model_id="v15-test", default_k=1)
+        srv = HTTPServer(("127.0.0.1", 0), make_native_handler(state))
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            body = json.dumps({"messages": [{"role": "user", "content": "987 * 654 ="}], "max_tokens": 16}).encode("utf-8")
+            with urlopen(Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}, method="POST")) as r:
+                comp = json.loads(r.read().decode("utf-8"))
+            self.assertEqual(comp["choices"][0]["message"]["content"], "645498")
+            self.assertEqual(comp["loom_meta"]["coproc_events"], ["ALU(0.88)"])
+
+            body_s = json.dumps({"messages": [{"role": "user", "content": "987 * 654 ="}], "max_tokens": 16, "stream": True}).encode("utf-8")
+            with urlopen(Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body_s, headers={"Content-Type": "application/json"}, method="POST")) as r:
+                raw_sse = r.read().decode("utf-8")
+            self.assertIn("645498", raw_sse)
+            self.assertIn("ALU(0.88)", raw_sse)
+        finally:
+            srv.shutdown(); srv.server_close()
 
 
 if __name__ == "__main__":

@@ -62,34 +62,52 @@ def _identifier_parts(ident: str) -> set[str]:
     return set(parts) | {_stem(p) for p in parts}
 
 
+def _quote_ident(ident: str) -> str:
+    return '"' + str(ident).replace('"', '""') + '"'
+
+
 def _match_live_cell_values(
     conn: sqlite3.Connection,
     catalog: dict[str, list[tuple[str, str]]],
     question: str,
+    *,
+    max_vm_ops: int = 200_000,
 ) -> dict[str, set[str]]:
-    """Scan small text/varchar columns in SQLite to ground literal values mentioned in `question`."""
+    """Scan small text/varchar columns via a bounded read-only query to ground literals in `question`."""
     q_low = question.lower()
     hits: dict[str, set[str]] = {}
-    for tbl, col_infos in catalog.items():
-        for col, ctype in col_infos:
-            if not any(k in ctype.upper() for k in ("CHAR", "TEXT", "STR", "")):
-                continue
-            try:
-                vals = conn.execute(f'SELECT DISTINCT "{col}" FROM "{tbl}" WHERE "{col}" IS NOT NULL LIMIT 60').fetchall()
-            except sqlite3.Error:
-                continue
-            for (v,) in vals:
-                if not isinstance(v, str):
+    ops = [0]
+
+    def _progress() -> int:
+        ops[0] += 1000
+        return 1 if ops[0] > max_vm_ops else 0
+
+    conn.set_progress_handler(_progress, 1000)
+    try:
+        for tbl, col_infos in catalog.items():
+            qtbl = _quote_ident(tbl)
+            for col, ctype in col_infos:
+                ct = (ctype or "").upper()
+                if not any(k in ct for k in ("CHAR", "TEXT", "STR", "CLOB")):
                     continue
-                vs = v.strip()
-                if not vs or len(vs) > 40:
+                qcol = _quote_ident(col)
+                try:
+                    vals = conn.execute(f"SELECT DISTINCT {qcol} FROM {qtbl} WHERE {qcol} IS NOT NULL LIMIT 60").fetchall()
+                except sqlite3.Error:
                     continue
-                # Match whole-word case-insensitively (even 1-char grades like 'A' if preceded by 'grade ')
-                if len(vs) == 1:
-                    if re.search(rf"\b(?:{re.escape(col.lower())})\s+{re.escape(vs.lower())}\b", q_low):
+                for (v,) in vals:
+                    if not isinstance(v, str):
+                        continue
+                    vs = v.strip()
+                    if not vs or len(vs) > 40:
+                        continue
+                    if len(vs) == 1:
+                        if re.search(rf"\b(?:{re.escape(col.lower())})\s+{re.escape(vs.lower())}\b", q_low):
+                            hits.setdefault(tbl, set()).add(col)
+                    elif re.search(rf"\b{re.escape(vs.lower())}\b", q_low):
                         hits.setdefault(tbl, set()).add(col)
-                elif re.search(rf"\b{re.escape(vs.lower())}\b", q_low):
-                    hits.setdefault(tbl, set()).add(col)
+    finally:
+        conn.set_progress_handler(None, 0)
     return hits
 
 
@@ -108,7 +126,7 @@ def select_relevant_schema(
     ]
     full_info: dict[str, list[tuple[str, str]]] = {}
     for t in tbls:
-        info = conn.execute(f'PRAGMA table_info("{t}")').fetchall()
+        info = conn.execute(f"PRAGMA table_info({_quote_ident(t)})").fetchall()
         full_info[t] = [(r[1], (r[2] or "TEXT").upper()) for r in info]
 
     words, stems = _question_terms(question)

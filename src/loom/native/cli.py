@@ -15,7 +15,7 @@ from loom.native.adaptive_halt import AdaptiveHaltConfig
 from loom.native.bundle import default_native_model_dir, pull_native_model, resolve_native_bundle
 from loom.native.commands import cmd_native_inspect, register_native_extra_commands
 from loom.native.sensory import load_eos_dial
-from loom.native.silicon_runtime import SiliconCoprocessorDeck, handle_silicon_slash_command, load_silicon_cones, wrap_atlas_with_cached_router
+from loom.native.silicon_runtime import SiliconCoprocessorDeck, handle_silicon_slash_command, load_silicon_cones, mount_bundle_cartridge
 from loom.native.stream import StreamResult, stream_generate_native
 
 
@@ -66,8 +66,14 @@ def _make_halt_cfg(args: argparse.Namespace) -> AdaptiveHaltConfig | None:
 
 def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[str, Path]]:
     from tokenizers import Tokenizer
-    from loom.native.tucker_cartridge import load_packed_cartridge
     from loom.native.vresloop import load_native_model
+
+    if getattr(args, "facts", None) and (getattr(args, "fact", ()) or getattr(args, "facts_cache", None)):
+        raise ValueError("Cannot combine binary --facts with text --fact or --facts-cache; choose one Memory B source.")
+    if getattr(args, "db", None) and (getattr(args, "code_fn", None) or getattr(args, "code_test", ())):
+        raise ValueError("Cannot combine --db (SQLite mode) with --code-fn/--code-test (Python sandbox mode).")
+    if bool(getattr(args, "code_fn", None)) != bool(getattr(args, "code_test", ())):
+        raise ValueError("Python sandbox reflex requires both --code-fn and at least one --code-test assertion.")
 
     t0 = time.perf_counter()
     model_path = _resolve_model_arg(args.model, loom_dir=args.models_dir, auto_pull=args.pull, geoq4_only=args.geoq4)
@@ -77,8 +83,12 @@ def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[st
     )
     if info["tokenizer_path"] is None:
         raise FileNotFoundError("Could not find tokenizer.json; pass --tokenizer <path>.")
+    rc_path: Path | None = Path(args.router_cache).expanduser() if getattr(args, "router_cache", None) else info.get("router_cache")
+    if getattr(args, "router_cache", None) is None and info.get("router_cache_ambiguous"):
+        raise ValueError(f"Multiple router_cache*.npz files found in {info['cart_dir']}; pass --router-cache explicitly.")
     tok = Tokenizer.from_file(str(info["tokenizer_path"]))
     model = load_native_model(model_path, precision=args.precision, use_geoq4=args.geoq4)
+    model._bundle_router_cache = rc_path
     avail: dict[str, Path] = info["cartridges"]
     to_mount = list(dict.fromkeys((sorted(avail.keys()) if args.mount_all else []) + list(args.mount)))
     pinned = list(args.pin)
@@ -97,19 +107,14 @@ def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[st
             print(f"[warn] cartridge '{spec}' not found (available: {sorted(avail)})", file=sys.stderr)
             continue
         nm = spec if spec in avail else fp.stem.removeprefix("cart_").removesuffix("_folded")
-        src: Any = fp
-        if fp.with_suffix(".json").is_file():
-            mod_p, _ = load_packed_cartridge(fp)
-            src = wrap_atlas_with_cached_router(mod_p, info.get("router_cache"))
-        model.mount_cartridge(nm, src, alpha=float(args.cart_alpha))
-    cones = {} if getattr(args, "no_coprocs", False) else load_silicon_cones(info.get("cones", {}))
+        mount_bundle_cartridge(model, nm, fp, alpha=float(args.cart_alpha), router_cache=rc_path, explicit_router_cache=bool(getattr(args, "router_cache", None)))
+    d_m = getattr(getattr(model, "cfg", None), "d_model", None)
+    cones = {} if getattr(args, "no_coprocs", False) else load_silicon_cones(info.get("cones", {}), expected_d_model=d_m)
     deck = SiliconCoprocessorDeck(cones, tok=tok, enabled=(not getattr(args, "no_coprocs", False)))
     if getattr(args, "facts", None):
         model.mount_fact_bank(Path(args.facts).expanduser())
     if getattr(args, "facts_cache", None):
-        deck.fact_cache.load(Path(args.facts_cache).expanduser())
-        deck.facts = deck.fact_cache.all_facts()
-        deck.update_memory_b(model, tok)
+        deck.load_fact_cache(model, tok, Path(args.facts_cache).expanduser())
     for f_txt in getattr(args, "fact", ()):
         deck.update_memory_b(model, tok, f_txt)
     if getattr(args, "db", None):
@@ -160,48 +165,53 @@ def _stream_to_stdout(
 def _cmd_native_generate(args: argparse.Namespace) -> None:
     model, tok, _ = _load_runtime_and_carts(args)
     deck: SiliconCoprocessorDeck | None = getattr(model, "_silicon_deck", None)
-    if deck is not None and deck.db_conn is not None:
-        out = deck.ask_db(model, tok, args.prompt, k_loops=args.k, max_tokens=min(args.max_tokens, 96))
-        print(json.dumps(out, indent=2) if args.json else f"SQL: {out['sql']}\n{out['answer']}\n  [sqlite-analyst: {out['repaired_by']} | {out['elapsed_ms']}ms]")
-        return
-    if deck is not None and getattr(args, "code_fn", None) and getattr(args, "code_test", None):
-        out = deck.ask_code_reflex(model, tok, args.prompt, args.code_fn, list(args.code_test), chat_fmt=(format_chat_prompt if args.chat else None))
-        print(json.dumps(out, indent=2) if args.json else f"{out['code']}\n  [sandbox-reflex: {'PASS @ ' + str(out['stage']) if out['passed'] else 'FAIL (' + str(out['error_type']) + ')'} | attempts={out['attempts']} | {out['elapsed_s']}s]")
-        return
-    ah_cfg = _make_halt_cfg(args)
-    chat_stops = ("\nUser:", "\nUser :") if args.chat else ()
-    rep_pen = (1.12 if args.chat else 1.0) if args.rep_penalty is None else float(args.rep_penalty)
-    eff_prompt = format_chat_prompt([], args.prompt) if args.chat else args.prompt
-    uq = args.prompt if args.chat else None
-    if args.json:
-        res: StreamResult | None = None
-        for _, r in stream_generate_native(
+    try:
+        if deck is not None and deck.db_conn is not None:
+            out = deck.ask_db(model, tok, args.prompt, k_loops=args.k, max_tokens=min(args.max_tokens, 96), sql_cart=getattr(args, "sql_cart", None))
+            print(json.dumps(out, indent=2) if args.json else f"SQL: {out['sql']}\n{out['answer']}\n  [sqlite-analyst: {out['repaired_by']} | cart={out['sql_cart'] or 'base'} | {out['elapsed_ms']}ms]")
+            return
+        if deck is not None and getattr(args, "code_fn", None) and getattr(args, "code_test", None):
+            out = deck.ask_code_reflex(model, tok, args.prompt, args.code_fn, list(args.code_test), chat_fmt=(format_chat_prompt if args.chat else None))
+            print(json.dumps(out, indent=2) if args.json else f"{out['code']}\n  [sandbox-reflex: {'PASS @ ' + str(out['stage']) if out['passed'] else 'FAIL (' + str(out['error_type']) + ')'} | attempts={out['attempts']} | {out['elapsed_s']}s]")
+            return
+        ah_cfg = _make_halt_cfg(args)
+        chat_stops = ("\nUser:", "\nUser :") if args.chat else ()
+        rep_pen = (1.12 if args.chat else 1.0) if args.rep_penalty is None else float(args.rep_penalty)
+        eff_prompt = format_chat_prompt([], args.prompt) if args.chat else args.prompt
+        uq = args.prompt if args.chat else None
+        if args.json:
+            res: StreamResult | None = None
+            for _, r in stream_generate_native(
+                model, tok, eff_prompt, k_loops=args.k, max_tokens=args.max_tokens, temp=args.temp,
+                adaptive_halt=ah_cfg, stop_strings=chat_stops, rep_penalty=rep_pen, coprocessors=deck, user_query=uq,
+            ):
+                if r is not None:
+                    res = r
+            assert res is not None
+            dec = model.last_route_decision
+            print(json.dumps({
+                "text": res.text, "tokens": res.tokens, "tok_s": res.tok_s, "ttft_ms": res.ttft_ms,
+                "k_loops": args.k, "adaptive_mean_k": res.mean_k, "chat": bool(args.chat),
+                "cart_alpha": float(args.cart_alpha), "mounted_cartridges": model.list_cartridges(),
+                "routed_cartridges": list(res.routed_names) if res.routed_names is not None else None,
+                "route_scores": dec.scores if dec is not None else None,
+                "coproc_events": list(res.coproc_events), "donor_ram_bytes": 0,
+            }, indent=2))
+            return
+        res = _stream_to_stdout(
             model, tok, eff_prompt, k_loops=args.k, max_tokens=args.max_tokens, temp=args.temp,
             adaptive_halt=ah_cfg, stop_strings=chat_stops, rep_penalty=rep_pen, coprocessors=deck, user_query=uq,
-        ):
-            if r is not None:
-                res = r
-        assert res is not None
-        dec = model.last_route_decision
-        print(json.dumps({
-            "text": res.text, "tokens": res.tokens, "tok_s": res.tok_s, "ttft_ms": res.ttft_ms,
-            "k_loops": args.k, "adaptive_mean_k": res.mean_k, "chat": bool(args.chat),
-            "cart_alpha": float(args.cart_alpha), "mounted_cartridges": model.list_cartridges(),
-            "routed_cartridges": list(res.routed_names) if res.routed_names is not None else None,
-            "route_scores": dec.scores if dec is not None else None,
-            "coproc_events": list(res.coproc_events), "donor_ram_bytes": 0,
-        }, indent=2))
-        return
-    res = _stream_to_stdout(
-        model, tok, eff_prompt, k_loops=args.k, max_tokens=args.max_tokens, temp=args.temp,
-        adaptive_halt=ah_cfg, stop_strings=chat_stops, rep_penalty=rep_pen, coprocessors=deck, user_query=uq,
-    )
-    print(_fmt_meta_line(model, res, args.k, ah_cfg))
+        )
+        print(_fmt_meta_line(model, res, args.k, ah_cfg))
+    finally:
+        if deck is not None:
+            deck.close()
 
 
 def _cmd_native_console(args: argparse.Namespace) -> None:
     model, tok, avail = _load_runtime_and_carts(args)
-    deck: SiliconCoprocessorDeck = getattr(model, "_silicon_deck", SiliconCoprocessorDeck())
+    deck: SiliconCoprocessorDeck = getattr(model, "_silicon_deck", None) or SiliconCoprocessorDeck()
+    rc_path: Path | None = getattr(model, "_bundle_router_cache", None)
     k_cur, temp_cur, max_cur, alpha_cur = args.k, args.temp, args.max_tokens, float(args.cart_alpha)
     ah_cfg = _make_halt_cfg(args)
     chat_stops = ("\nUser:", "\nUser :") if args.chat else ()
@@ -211,7 +221,8 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
     mode_lbl = "Chat" if args.chat else "Base"
     print(f"Loom Native {mode_lbl} | k={k_cur} ({4 + len(model.core) * k_cur}L) | alpha={alpha_cur:.2f} | carts={model.list_cartridges()} | cones={deck.active_cone_names()}")
     print("Type /help for slash commands (/k, /mount, /coprocs, /fact, /db, /exec, /compare, /quit).")
-    while True:
+    try:
+      while True:
         try:
             line = input(f"\n[k={k_cur}]> ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -229,7 +240,7 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
             history.clear(); print("Cleared chat history."); continue
         if line == "/status":
             fb_n = 0 if getattr(model, "_fact_bank", None) is None else int(model._fact_bank.keys.shape[-2])
-            print(f"k={k_cur} | adaptive={ah_cfg is not None} | alpha={alpha_cur:.2f} | carts={model.list_cartridges()} | cones={deck.active_cone_names()} | facts={fb_n} | db={deck.db_path or 'none'} | history={len(history)}t")
+            print(f"k={k_cur} | adaptive={ah_cfg is not None} | alpha={alpha_cur:.2f} | mask={model._cart_pass_mask} | carts={model.list_cartridges()} | cones={deck.active_cone_names()} | facts={fb_n} | db={deck.db_path or 'none'} | history={len(history)}t")
             continue
         if line.startswith("/history"):
             keep_history = not keep_history if line == "/history" else line.endswith("on")
@@ -255,8 +266,13 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
             print(f"Pass mask: {model._cart_pass_mask}"); continue
         if line.startswith("/facts "):
             arg = line.split(None, 1)[1].strip()
-            n_f = model.mount_fact_bank(None if arg in ("off", "none") else Path(arg).expanduser())
-            print(f"Mounted Memory B fact bank: {n_f} facts"); continue
+            try:
+                deck.fact_cache.clear()
+                n_f = model.mount_fact_bank(None if arg in ("off", "none") else Path(arg).expanduser())
+                print(f"Mounted Memory B fact bank: {n_f} facts")
+            except (OSError, ValueError) as exc:
+                print(f"[error] {exc}")
+            continue
         if line.startswith("/eos "):
             arg = line.split(None, 1)[1].strip()
             if arg in ("off", "none"):
@@ -269,14 +285,16 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
             continue
         if line.startswith("/mount "):
             spec = line.split(None, 1)[1].strip()
-            if spec in avail:
-                model.mount_cartridge(spec, avail[spec], alpha=alpha_cur); print(f"Mounted +{spec}")
-            elif Path(spec).expanduser().is_file():
-                fp = Path(spec).expanduser()
-                nm = fp.stem.removeprefix("cart_").removesuffix("_folded")
-                model.mount_cartridge(nm, fp, alpha=alpha_cur); print(f"Mounted +{nm} from {fp.name}")
-            else:
+            fp = avail.get(spec) or (Path(spec).expanduser() if Path(spec).expanduser().is_file() else None)
+            if fp is None:
                 print(f"Unknown cartridge '{spec}'. Available: {sorted(avail)}")
+            else:
+                nm = spec if spec in avail else fp.stem.removeprefix("cart_").removesuffix("_folded")
+                try:
+                    mount_bundle_cartridge(model, nm, fp, alpha=alpha_cur, router_cache=rc_path)
+                    print(f"Mounted +{nm}")
+                except (OSError, ValueError, ImportError) as exc:
+                    print(f"[error] {exc}")
             continue
         if line.startswith("/unmount "):
             print(f"Unmounted: {model.unmount_cartridge(line.split()[1])}"); continue
@@ -302,8 +320,8 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
             continue
 
         if deck.db_conn is not None:
-            out = deck.ask_db(model, tok, line, k_loops=k_cur, max_tokens=min(max_cur, 96))
-            print(f"  SQL: {out['sql']}\n{out['answer']}\n  [sqlite-analyst: {out['repaired_by']} | {out['elapsed_ms']}ms]")
+            out = deck.ask_db(model, tok, line, k_loops=k_cur, max_tokens=min(max_cur, 96), sql_cart=getattr(args, "sql_cart", None))
+            print(f"  SQL: {out['sql']}\n{out['answer']}\n  [sqlite-analyst: {out['repaired_by']} | cart={out['sql_cart'] or 'base'} | {out['elapsed_ms']}ms]")
             continue
         eff_prompt = format_chat_prompt(history if keep_history else [], line) if args.chat else line
         res = _stream_to_stdout(
@@ -312,8 +330,11 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
             coprocessors=deck, user_query=(line if args.chat else None),
         )
         print(_fmt_meta_line(model, res, k_cur, ah_cfg))
+        deck.last_assistant_text = res.text
         if args.chat and keep_history:
             history.append((line, res.text))
+    finally:
+        deck.close()
 
 
 def _add_common_native_args(p: argparse.ArgumentParser, *, chat_defaults: bool = False) -> None:
@@ -322,6 +343,7 @@ def _add_common_native_args(p: argparse.ArgumentParser, *, chat_defaults: bool =
     p.add_argument("--pull", action="store_true", default=chat_defaults, help="Auto-download --model from Hugging Face Hub if missing.")
     p.add_argument("--tokenizer", type=Path, default=None, help="Optional path to tokenizer.json.")
     p.add_argument("--cart-dir", type=Path, default=None, help="Optional cartridge dir.")
+    p.add_argument("--router-cache", type=Path, default=None, help="Optional explicit router_cache*.npz for cached Atlas16 routing.")
     p.add_argument("--cones-dir", type=Path, default=None, help="Optional Silicon Co-Processor cones dir.")
     p.add_argument("--no-coprocs", action="store_true", help="Disable auto-loaded Silicon Co-Processor cones.")
     p.add_argument("--precision", choices=("fp32", "bf16", "fp16"), default="fp32")
@@ -340,6 +362,7 @@ def _add_common_native_args(p: argparse.ArgumentParser, *, chat_defaults: bool =
     p.add_argument("--fact", action="append", default=[], help="Hot-mount one or more <=32-token text facts into v1.5 Memory B (0 SGD).")
     p.add_argument("--facts-cache", type=Path, default=None, help="Optional Oracle Fact Cache `.jsonl` to load into Memory B.")
     p.add_argument("--db", type=str, default=None, help="Attach a read-only SQLite DB for live Organ 3+4 SQL analysis.")
+    p.add_argument("--sql-cart", type=str, default=None, help="Explicit mounted SQL cartridge name for --db.")
     p.add_argument("--eos-dial", type=Path, default=None, help="Optional 1-row directional `<eos>` verbosity dial `.safetensors`.")
     p.add_argument("--eos-alpha", type=float, default=None, help="Override `<eos>` dial alpha (e.g. 1.5 concise, -1.0 expansive).")
     p.add_argument("--chat", action="store_true", default=chat_defaults, help="User/Assistant chat mode (default on `loom native chat`).")

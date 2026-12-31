@@ -1,5 +1,5 @@
-# Depends on: __future__, argparse, json, pathlib, sys, typing (lazy loom.compiler.{compile,ir}, loom.native.{server,tucker_cartridge}).
-# Provides: High-level ergonomic CLI subcommands (`cmd_native_shrinkwrap`, `cmd_native_pack_atlas`, `cmd_native_compile`, `cmd_native_serve`, `register_native_extra_commands`) giving humans and agents one-command `126x-158x` cartridge shrinkwrapping, multi-donor atlas packing, Behavioral IR compilation, and OpenAI-compatible HTTP serving.
+# Depends on: __future__, argparse, json, pathlib, sys, typing (lazy loom.compiler.{compile,ir}, loom.native.{bundle,server,tucker_cartridge,vresloop}).
+# Provides: High-level ergonomic CLI subcommands (`cmd_native_inspect`, `cmd_native_export_geoq4`, `cmd_native_shrinkwrap`, `cmd_native_pack_atlas`, `cmd_native_compile`, `cmd_native_serve`, `register_native_extra_commands`) for bundle verification, GeoQ4 export, shrinkwrapping, atlas packing, IR compilation, and OpenAI-compatible HTTP serving.
 """Ergonomic CLI subcommands: shrinkwrap, pack-atlas, compile, and OpenAI-compatible serve."""
 
 from __future__ import annotations
@@ -152,6 +152,8 @@ def cmd_native_serve(args: argparse.Namespace, loader_fn: Callable[[argparse.Nam
     """Start the OpenAI-compatible HTTP server (`loom native serve`) with SSE streaming and `/v1/cartridges`."""
     from loom.native.server import NativeServerState, run_native_server
 
+    if getattr(args, "db", None):
+        raise ValueError("--db is not supported in `loom native serve` (SQLite connections require per-request isolation and authorization).")
     model, tok, avail = loader_fn(args)
     state = NativeServerState(
         model, tok, avail,
@@ -164,7 +166,7 @@ def cmd_native_serve(args: argparse.Namespace, loader_fn: Callable[[argparse.Nam
 
 
 def cmd_native_inspect(args: argparse.Namespace, resolve_model_fn: Callable[..., Path]) -> None:
-    """Inspect and optionally SHA-256 verify a Loom native release bundle (including cones & cartridges)."""
+    """Inspect and optionally SHA-256 verify a Loom native release bundle (distinguishing manifest-verified vs extra cones)."""
     from loom.native.bundle import resolve_native_bundle, validate_native_bundle
 
     p = resolve_model_fn(args.path, loom_dir=args.models_dir, auto_pull=args.pull)
@@ -177,10 +179,17 @@ def cmd_native_inspect(args: argparse.Namespace, resolve_model_fn: Callable[...,
         ignore = ("weights_fp32.safetensors",) if (not has_fp32 and has_geoq4) else ()
         m = validate_native_bundle(p, verify_sha=args.verify, ignore_missing=ignore)
         total_mb = round(sum(int(v["bytes"]) for k, v in m["files"].items() if k not in ignore) / 1e6, 2)
+        m_files = set(m["files"].keys())
+        manifest_cones = sorted(k for k, cp in info["cones"].items() if cp.is_relative_to(p) and cp.relative_to(p).as_posix() in m_files)
+        extra_cones = sorted(k for k in info["cones"] if k not in manifest_cones)
+        rc = info.get("router_cache")
+        rc_rel = rc.relative_to(p).as_posix() if (rc is not None and rc.is_relative_to(p)) else (str(rc) if rc else None)
         print(json.dumps({
             "model_id": m.get("model_id"), "architecture": m.get("architecture"),
             "schema_version": m.get("schema_version"), "cartridges": m.get("cartridges", []),
-            "cones": sorted(info["cones"].keys()), "total_mb": total_mb,
+            "manifest_cones": manifest_cones, "extra_cones": extra_cones,
+            "cones": manifest_cones if args.verify else sorted(info["cones"].keys()),
+            "router_cache": rc_rel, "total_mb": total_mb,
             "n_files": len(m["files"]) - len(ignore), "sha256_verified": bool(args.verify),
             "metrics": m.get("metrics", {}),
         }, indent=2))
@@ -191,6 +200,7 @@ def cmd_native_inspect(args: argparse.Namespace, resolve_model_fn: Callable[...,
         "weights_path": str(info["weights_path"]), "is_geoq4": info["is_geoq4"],
         "tokenizer_path": str(info["tokenizer_path"]) if info["tokenizer_path"] else None,
         "cartridges": sorted(info["cartridges"].keys()), "cones": sorted(info["cones"].keys()),
+        "router_cache": str(info["router_cache"]) if info.get("router_cache") else None,
     }, indent=2))
 
 

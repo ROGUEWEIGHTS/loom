@@ -20,6 +20,21 @@ from loom.native.adaptive_halt import (
 from loom.native.router import NativeCartridgeRouter, NativeRouteDecision
 
 
+def extract_loop0_prewrite_tap(model: Any, ids: mx.array) -> tuple[mx.array, mx.array]:
+    """Extract bit-exact `(x_pre_norm, hc_0)` at the loop-0 pre-cartridge insertion point (zero scry dep)."""
+    x, v0 = model.embed(ids), None
+    for layer in model.prelude:
+        x, v0, _ = layer(x, model._cos, model._sin, 0, v0, None)
+    x_pre = x
+    x_pre_n = model.cart_norm(x_pre)
+    h = x + model.prelude_mix * (x_pre - x)
+    for layer in model.core:
+        h, v0, _ = layer(h, model._cos, model._sin, 0, v0, None)
+    hc0 = model.cart_norm(h)
+    mx.eval(x_pre_n, hc0)
+    return x_pre_n, hc0
+
+
 def capture_neutral_hc0_mlx(host: Any, tok: Any, probes: tuple[str, ...]) -> list[mx.array]:
     hcs: list[mx.array] = []
     for text in probes:
@@ -123,6 +138,12 @@ def apply_cartridge_pass_mlx(
     """Route on prefill pass 0 when enabled and apply pass+alpha-weighted cartridge writes without mutating weights."""
     w_pass = pass_mask_weight(pass_mask, pass_idx)
     alphas: Mapping[str, float] = getattr(model, "_cart_alphas", {})
+    if offset == 0 and pass_idx == 0 and w_pass == 0.0 and active_carts:
+        hc_l0 = model.cart_norm(h)
+        for _, cart in active_carts:
+            if hasattr(cart, "decide_from_tap") and hasattr(cart, "force_latch"):
+                d_in = cart.decide_from_tap(hc_l0.astype(mx.float32), drop_first=True)
+                cart.force_latch(() if d_in.abstained else d_in.selected_names)
     if use_router and offset == 0 and pass_idx == 0 and model._cart_router is not None:
         dec, ys = route_loop0_mlx(model._cart_router, model.cart_norm(h), model._cartridges)
         model._routed_names = dec.active_names
