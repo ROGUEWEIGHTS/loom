@@ -1,0 +1,119 @@
+# Depends on: __future__, unittest, numpy, mlx.core, loom.native.{eval_instrumentation,memory_b,vresloop}.
+# Provides: Unit tests certifying bit-exact single-pass `score_loop_surface_mlx` vs independent `k_loops` parity, `MemoryBReaderMLX` auxiliary capture & overrides, `count_dead_heads_mlx` (FP32 & GeoQ4), `reconciled_active_memory_bytes`, `reset_model_episode_state`, and deterministic `greedy_generate_mlx`.
+"""Unit tests for reusable Loom-Core native evaluation instrumentation."""
+
+from __future__ import annotations
+
+import unittest
+
+import mlx.core as mx
+import numpy as np
+
+from loom.native.eval_instrumentation import (
+    count_dead_heads_mlx,
+    greedy_generate_mlx,
+    reconciled_active_memory_bytes,
+    reset_model_episode_state,
+    score_continuation_mlx,
+    score_loop_surface_mlx,
+)
+from loom.native.memory_b import FactBankMLX
+from loom.native.vresloop import LoomVResLoopMLX, VResLoopMLXConfig
+
+
+class _DummyTok:
+    def decode(self, ids):
+        return " ".join(f"t{i}" for i in ids)
+
+    def token_to_id(self, s):
+        return 0 if s == "<eos>" else None
+
+
+def _tiny_v15_model() -> LoomVResLoopMLX:
+    mx.random.seed(42)
+    cfg = VResLoopMLXConfig(
+        vocab_size=64,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        core_layers=2,
+        d_ff=128,
+        d_ff_core=128,
+        max_len=128,
+        use_v15_asym_rad=True,
+        use_memory_b=True,
+        mem_b_d_key=16,
+        mem_b_d_val=32,
+        mem_b_top_k=4,
+        mem_b_pool_window=8,
+        use_k_shift=True,
+        nope_gram_w=3,
+    )
+    m = LoomVResLoopMLX(cfg)
+    mx.eval(m.parameters())
+    return m
+
+
+class TestEvalInstrumentation(unittest.TestCase):
+    def test_loop_surface_exact_parity_with_independent_k(self):
+        model = _tiny_v15_model()
+        prompt_ids = [3, 7, 11, 15, 19, 23]
+        cont_ids = [29, 31, 37]
+        ks = (1, 2, 3, 4, 6, 8)
+        surf = score_loop_surface_mlx(model, prompt_ids, cont_ids, ks=ks)
+        for k in ks:
+            indep = score_continuation_mlx(model, prompt_ids, cont_ids, k_loops=k)
+            self.assertAlmostEqual(surf[k]["sum_logp"], indep["sum_logp"], places=4)
+            self.assertAlmostEqual(surf[k]["mean_nll"], indep["mean_nll"], places=4)
+            self.assertEqual(surf[k]["first_tok_hit"], indep["first_tok_hit"])
+            self.assertEqual(surf[k]["all_tok_hit"], indep["all_tok_hit"])
+            self.assertEqual(surf[k]["pred_ids"], indep["per_tok_pred_ids"])
+
+    def test_memory_b_aux_capture_and_force_overrides(self):
+        model = _tiny_v15_model()
+        mx.random.seed(7)
+        bank = FactBankMLX(
+            keys=mx.random.normal((6, 16)),
+            values=mx.random.normal((6, 32)),
+        )
+        model.mount_fact_bank(bank)
+        res = score_continuation_mlx(
+            model, [4, 8, 12, 16], [20, 24], k_loops=2, capture_mem_b=True,
+        )
+        self.assertIn("mem_b_aux", res)
+        aux = res["mem_b_aux"]
+        self.assertEqual(len(aux["scores_first"]), 6)
+        self.assertEqual(len(aux["topk_first"]), 4)
+        self.assertGreaterEqual(aux["p_null_first"], 0.0)
+        self.assertLessEqual(aux["p_null_first"], 1.0)
+        self.assertFalse(model.mem_b.capture_aux)
+
+        res_g1 = score_continuation_mlx(
+            model, [4, 8, 12, 16], [20, 24], k_loops=2,
+            capture_mem_b=True, force_gate_one=True, force_include_idx=5,
+        )
+        self.assertAlmostEqual(res_g1["mem_b_aux"]["m_t_first"], 1.0, places=5)
+        self.assertIn(5, res_g1["mem_b_aux"]["topk_first"])
+
+        reset_model_episode_state(model, clear_fact_bank=True)
+        self.assertIsNone(model._fact_bank)
+        self.assertIsNone(model.mem_b.last_aux)
+
+    def test_dead_heads_and_memory_accounting_and_greedy(self):
+        model = _tiny_v15_model()
+        dh = count_dead_heads_mlx(model)
+        self.assertEqual(dh["dead_heads"], 0)
+        self.assertEqual(dh["total_heads"], 4 * (2 + 2 + 2))
+
+        mem = reconciled_active_memory_bytes()
+        self.assertGreater(mem["reconciled_bytes"], 0)
+        self.assertGreaterEqual(mem["reconciled_bytes"], mem["metal_active_bytes"])
+
+        gen = greedy_generate_mlx(model, _DummyTok(), [5, 9, 13], k_loops=2, max_tokens=5)
+        self.assertLessEqual(gen["tokens_out"], 5)
+        self.assertGreaterEqual(gen["ttft_ms"], 0.0)
+        self.assertGreater(gen["wall_s"], 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

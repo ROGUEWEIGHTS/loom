@@ -135,6 +135,10 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
             self.enc_v = nn.Linear(self.d_model, self.d_val, bias=False)
             self._last_m_t: Any = None
             self._last_p_null: Any = None
+            self.capture_aux: bool = False
+            self.force_gate_one: bool = False
+            self.force_include_idx: int | None = None
+            self._last_aux: dict[str, Any] | None = None
 
         @property
         def last_m_t(self) -> Any:
@@ -143,6 +147,13 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
         @property
         def last_p_null(self) -> Any:
             return self._last_p_null
+
+        @property
+        def last_aux(self) -> dict[str, Any] | None:
+            return self._last_aux
+
+        def clear_aux(self) -> None:
+            self._last_aux = None
 
         def encode_kv(self, x_pre_fact: Any, fact_mask: Any | None = None) -> tuple[Any, Any]:
             xn = self.enc_norm(x_pre_fact)
@@ -202,6 +213,16 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
                 topk_idx = mx.argsort(-scores, axis=-1)
                 s_sel = mx.take_along_axis(scores, topk_idx, axis=-1)
 
+            if self.force_include_idx is not None and 0 <= int(self.force_include_idx) < n_facts:
+                fi = int(self.force_include_idx)
+                fi_arr = mx.full(topk_idx[..., :1].shape, fi, dtype=topk_idx.dtype)
+                has_fi = mx.any(topk_idx == fi_arr, axis=-1, keepdims=True)
+                fi_score = scores[..., fi : fi + 1]
+                rep_idx = mx.concatenate([topk_idx[..., :-1], fi_arr], axis=-1)
+                rep_s = mx.concatenate([s_sel[..., :-1], fi_score], axis=-1)
+                topk_idx = mx.where(has_fi, topk_idx, rep_idx)
+                s_sel = mx.where(has_fi, s_sel, rep_s)
+
             v_f = v_g.astype(mx.float32)
             v_sel = mx.stack([mx.take(v_f[gi], topk_idx[gi], axis=0) for gi in range(g)], axis=0)
 
@@ -218,11 +239,26 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
                 + self.margin_a[1].astype(mx.float32) * (s_top1 - self.s_null.astype(mx.float32))
                 + self.margin_b.astype(mx.float32)
             )
-            m_t = mx.sigmoid(m_logit)
+            m_t = mx.ones_like(m_logit) if self.force_gate_one else mx.sigmoid(m_logit)
             self._last_m_t = m_t.reshape(b, t)
             self._last_p_null = p_null.reshape(b, t)
 
             v_out = self.w_o(self.v_norm(r_t.astype(h.dtype))).astype(mx.float32)
-            return ((self.out_scale.astype(mx.float32) * m_t[..., None]) * v_out).reshape(b, t, d).astype(h.dtype)
+            dh = ((self.out_scale.astype(mx.float32) * m_t[..., None]) * v_out).reshape(b, t, d)
+            if self.capture_aux:
+                self._last_aux = {
+                    "q": q,
+                    "scores": scores.reshape(b, t, n_facts),
+                    "topk_idx": topk_idx.reshape(b, t, k_eff),
+                    "s_sel": s_sel.reshape(b, t, k_eff),
+                    "p_facts": p_facts.reshape(b, t, k_eff),
+                    "p_null": self._last_p_null,
+                    "m_t": self._last_m_t,
+                    "tau": tau,
+                    "s_null": self.s_null.astype(mx.float32),
+                    "dh_norm": mx.sqrt(mx.sum(dh * dh, axis=-1)),
+                    "h_norm": mx.sqrt(mx.sum(h.astype(mx.float32) * h.astype(mx.float32), axis=-1)),
+                }
+            return dh.astype(h.dtype)
 
     return MemoryBReaderMLX(cfg)
