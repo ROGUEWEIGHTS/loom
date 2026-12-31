@@ -20,6 +20,7 @@ class StreamResult:
     mean_k: float | None
     stopped_reason: str
     routed_names: tuple[str, ...] | None = None
+    coproc_events: tuple[str, ...] = ()
 
 
 def _trim_stop_delta(prev_text: str, new_text: str, stop_strings: tuple[str, ...]) -> tuple[str, bool]:
@@ -61,6 +62,8 @@ def stream_generate_native(
     rep_penalty: float = 1.0,
     prefix_embeds: Any | None = None,
     pass_mask: Any | None = None,
+    coprocessors: Any | None = None,
+    user_query: str | None = None,
 ) -> Iterator[tuple[str, StreamResult | None]]:
     """Yield `(text_delta, None)` per token and a final `("", StreamResult)` when finished."""
     import mlx.core as mx
@@ -101,10 +104,64 @@ def stream_generate_native(
     emitted = ""
     stop_reason = "length"
     n_limit = int(max_tokens)
+    active_cones: dict[str, bool] = {}
+    cone_scores: dict[str, float] = {}
+    coproc_events: list[str] = []
+    fired_keys: set[Any] = set()
+    mask_next_digits = False
+    digit_mask_ids = getattr(coprocessors, "digit_mask_ids", None) if coprocessors is not None else None
+    if coprocessors is not None and coprocessors.has_active_cones():
+        active_cones, cone_scores = coprocessors.score_prompt(model, tok, user_query if user_query is not None else prompt)
+    any_active_cone = any(active_cones.values())
 
     try:
         for step in range(n_limit):
+            if any_active_cone and coprocessors is not None:
+                use_uq = step == 0 and user_query is not None
+                probe_txt = user_query if use_uq else (prompt + tok.decode(out_ids))
+                fkey: Any = "u0" if use_uq else len(probe_txt)
+                if fkey not in fired_keys:
+                    hit_cp = coprocessors.probe_trigger(probe_txt, active_cones, is_user_query=use_uq, stop_strings=stop_strings)
+                    if hit_cp is not None:
+                        ckind, inj_txt = hit_cp
+                        enc_inj = tok.encode(inj_txt)
+                        inj_ids = list(enc_inj.ids) if hasattr(enc_inj, "ids") else list(enc_inj)
+                        if inj_ids:
+                            fired_keys.add(fkey)
+                            coproc_events.append(f"{ckind.upper()}({cone_scores.get(ckind, 0.0):.2f})")
+                            out_ids.extend(inj_ids)
+                            if step == 0:
+                                ttft_ms = (time.perf_counter() - t0) * 1000.0
+                            decoded = tok.decode(out_ids)
+                            if stop_strings:
+                                delta, hit_s = _trim_stop_delta(emitted, decoded, stop_strings)
+                                if delta:
+                                    emitted += delta
+                                    yield delta, None
+                                if use_uq or hit_s:
+                                    stop_reason = "coproc" if use_uq else "stop"
+                                    break
+                            elif len(decoded) > len(emitted):
+                                chunk = decoded[len(emitted) :]
+                                emitted = decoded
+                                yield chunk, None
+                                if use_uq:
+                                    stop_reason = "coproc"
+                                    break
+                            logits = model(
+                                mx.array([inj_ids], dtype=mx.int32),
+                                k_loops=k_loops,
+                                cache=cache,
+                                adaptive_halt=adaptive_halt,
+                                cartridge_pass_mask=pass_mask,
+                            )
+                            mx.eval(logits)
+                            mask_next_digits = True
+                            continue
             last = logits[0, -1, :].astype(mx.float32)
+            if mask_next_digits and digit_mask_ids is not None:
+                last = last.at[digit_mask_ids].add(-1e9)
+                mask_next_digits = False
             if rep_penalty > 1.0 and out_ids:
                 recent = mx.array(sorted(set(out_ids[-64:])), dtype=mx.int32)
                 vals = last[recent]
@@ -175,6 +232,7 @@ def stream_generate_native(
         mean_k=mean_k,
         stopped_reason=stop_reason,
         routed_names=routed,
+        coproc_events=tuple(coproc_events),
     )
     yield "", res
 

@@ -115,19 +115,34 @@ def discover_native_cartridges(cart_dir: Path | None) -> dict[str, Path]:
     return out
 
 
+def discover_silicon_cones(cone_dir: Path | None) -> dict[str, Path]:
+    """Discover calibrated zero-weight loop-0 Silicon Co-Processor cone `.npz` files."""
+    if cone_dir is None or not cone_dir.is_dir():
+        return {}
+    out: dict[str, Path] = {}
+    for p in sorted(cone_dir.glob("silicon_*_cone*.npz")):
+        stem = p.stem
+        key = stem.removeprefix("silicon_").split("_cone", 1)[0].strip().lower()
+        if key:
+            out[key] = p
+    return out
+
+
 def resolve_native_bundle(
     model_path: Path,
     *,
     tokenizer_path: Path | None = None,
     cart_dir: Path | None = None,
+    cone_dir: Path | None = None,
     use_geoq4: bool = False,
 ) -> dict[str, Any]:
-    """Resolve weights, config, tokenizer, and cartridge dir from either a bundle dir or raw checkpoint."""
+    """Resolve weights, config, tokenizer, cartridges, and silicon cones from a bundle or checkpoint."""
     p = Path(model_path).expanduser()
     resolved_weights = p
     resolved_cfg: Path | None = None
     resolved_tok = Path(tokenizer_path).expanduser() if tokenizer_path is not None else None
     resolved_carts = Path(cart_dir).expanduser() if cart_dir is not None else None
+    resolved_cones = Path(cone_dir).expanduser() if cone_dir is not None else None
 
     if p.is_dir():
         if (p / "config_geoq4.json").is_file():
@@ -159,6 +174,11 @@ def resolve_native_bundle(
                 if cand.is_dir() and discover_native_cartridges(cand):
                     resolved_carts = cand
                     break
+        if resolved_cones is None:
+            for cand in (p / "cones", p.parent / "cones"):
+                if cand.is_dir() and discover_silicon_cones(cand):
+                    resolved_cones = cand
+                    break
     else:
         if resolved_cfg is None and (p.parent / "config.json").is_file():
             resolved_cfg = p.parent / "config.json"
@@ -172,6 +192,17 @@ def resolve_native_bundle(
                 if cand.is_dir() and discover_native_cartridges(cand):
                     resolved_carts = cand
                     break
+        if resolved_cones is None:
+            for cand in (p.parent / "cones", p.parent.parent / "cones"):
+                if cand.is_dir() and discover_silicon_cones(cand):
+                    resolved_cones = cand
+                    break
+
+    router_cache: Path | None = None
+    if resolved_carts is not None and resolved_carts.is_dir():
+        rc_hits = sorted(resolved_carts.glob("router_cache*.npz"))
+        if rc_hits:
+            router_cache = rc_hits[0]
 
     return {
         "weights_path": resolved_weights,
@@ -179,6 +210,9 @@ def resolve_native_bundle(
         "tokenizer_path": resolved_tok,
         "cart_dir": resolved_carts,
         "cartridges": discover_native_cartridges(resolved_carts),
+        "cone_dir": resolved_cones,
+        "cones": discover_silicon_cones(resolved_cones),
+        "router_cache": router_cache,
         "is_geoq4": resolved_weights.is_dir() and (resolved_weights / "config_geoq4.json").is_file(),
     }
 

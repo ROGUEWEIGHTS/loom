@@ -163,12 +163,64 @@ def cmd_native_serve(args: argparse.Namespace, loader_fn: Callable[[argparse.Nam
     run_native_server(state, host=str(args.host), port=int(args.port))
 
 
+def cmd_native_inspect(args: argparse.Namespace, resolve_model_fn: Callable[..., Path]) -> None:
+    """Inspect and optionally SHA-256 verify a Loom native release bundle (including cones & cartridges)."""
+    from loom.native.bundle import resolve_native_bundle, validate_native_bundle
+
+    p = resolve_model_fn(args.path, loom_dir=args.models_dir, auto_pull=args.pull)
+    info = resolve_native_bundle(p)
+    if (p / "manifest.json").is_file():
+        has_fp32 = (p / "weights_fp32.safetensors").is_file()
+        has_geoq4 = (p / "weights_geoq4.safetensors").is_file() or (p / "geoq4" / "weights_geoq4.safetensors").is_file()
+        if not has_fp32 and not has_geoq4:
+            raise FileNotFoundError(f"Native bundle {p} contains neither weights_fp32.safetensors nor GeoQ4 weights")
+        ignore = ("weights_fp32.safetensors",) if (not has_fp32 and has_geoq4) else ()
+        m = validate_native_bundle(p, verify_sha=args.verify, ignore_missing=ignore)
+        total_mb = round(sum(int(v["bytes"]) for k, v in m["files"].items() if k not in ignore) / 1e6, 2)
+        print(json.dumps({
+            "model_id": m.get("model_id"), "architecture": m.get("architecture"),
+            "schema_version": m.get("schema_version"), "cartridges": m.get("cartridges", []),
+            "cones": sorted(info["cones"].keys()), "total_mb": total_mb,
+            "n_files": len(m["files"]) - len(ignore), "sha256_verified": bool(args.verify),
+            "metrics": m.get("metrics", {}),
+        }, indent=2))
+        return
+    if args.verify:
+        raise FileNotFoundError(f"Cannot verify native bundle {p}: missing manifest.json")
+    print(json.dumps({
+        "weights_path": str(info["weights_path"]), "is_geoq4": info["is_geoq4"],
+        "tokenizer_path": str(info["tokenizer_path"]) if info["tokenizer_path"] else None,
+        "cartridges": sorted(info["cartridges"].keys()), "cones": sorted(info["cones"].keys()),
+    }, indent=2))
+
+
+def cmd_native_export_geoq4(args: argparse.Namespace) -> None:
+    """Export an FP32 LoomVResLoop checkpoint to exit-protected GeoQ4."""
+    from loom.native.vresloop import export_geoq4, load_native_model
+
+    model = load_native_model(args.model, precision="fp32", use_geoq4=False)
+    meta = export_geoq4(model, args.out_dir, group_size=args.group_size, bits=args.bits)
+    print(json.dumps(meta, indent=2))
+
+
 def register_native_extra_commands(
     nsub: Any,
     add_runtime_args: Callable[[argparse.ArgumentParser], None],
     loader_fn: Callable[[argparse.Namespace], tuple[Any, Any, dict[str, Path]]],
+    resolve_model_fn: Callable[..., Path] | None = None,
 ) -> None:
-    """Attach `shrinkwrap`, `pack-atlas`, `compile`, and `serve` subcommands to `loom native`."""
+    """Attach `inspect`, `export-geoq4`, `shrinkwrap`, `pack-atlas`, `compile`, and `serve` to `loom native`."""
+    if resolve_model_fn is not None:
+        p_ins = nsub.add_parser("inspect", help="Inspect and SHA-256 verify a Loom native release bundle")
+        p_ins.add_argument("path", nargs="?", default="Loom-Core-350M-v1.5")
+        p_ins.add_argument("--models-dir", type=Path, default=None)
+        p_ins.add_argument("--pull", action="store_true"); p_ins.add_argument("--verify", action="store_true")
+        p_ins.set_defaults(func=lambda a: cmd_native_inspect(a, resolve_model_fn))
+
+        p_q4 = nsub.add_parser("export-geoq4", help="Export FP32 LoomVResLoop checkpoint to exit-protected GeoQ4")
+        p_q4.add_argument("--model", type=Path, required=True); p_q4.add_argument("--out-dir", type=Path, required=True)
+        p_q4.add_argument("--bits", type=int, default=4); p_q4.add_argument("--group-size", type=int, default=64)
+        p_q4.set_defaults(func=cmd_native_export_geoq4)
     p_sw = nsub.add_parser("shrinkwrap", help="Compress a native SwiGLU cartridge up to ~126x (Tucker Q4 or Bal+Sort)")
     p_sw.add_argument("input", type=Path, help="Input dense cartridge `.safetensors`")
     p_sw.add_argument("-o", "--out", type=Path, default=None, help="Output packed `.safetensors` path")
