@@ -161,6 +161,7 @@ def cmd_native_serve(args: argparse.Namespace, loader_fn: Callable[[argparse.Nam
         default_k=int(args.k),
         default_chat=bool(args.chat),
         allow_local_paths=bool(getattr(args, "allow_local_paths", False)),
+        manifest_packs=getattr(model, "_bundle_packs", None),
     )
     run_native_server(state, host=str(args.host), port=int(args.port))
 
@@ -280,9 +281,9 @@ def register_native_extra_commands(
     p_cp.add_argument("--json", action="store_true")
     p_cp.set_defaults(func=lambda a: cmd_native_compile(a, loader_fn))
 
-    p_sv = nsub.add_parser("serve", help="OpenAI-compatible HTTP server (/v1/chat/completions SSE + /v1/cartridges)")
+    p_sv = nsub.add_parser("serve", help="OpenAI-compatible HTTP server (/v1/chat/completions SSE + /v1/cartridges + /v1/packs)")
     add_runtime_args(p_sv)
-    p_sv.set_defaults(chat=True)
+    p_sv.set_defaults(chat=True, _default_full=True)
     p_sv.add_argument("--host", default="127.0.0.1")
     p_sv.add_argument("--port", type=int, default=8790)
     p_sv.add_argument("--allow-local-paths", action="store_true", help="Allow HTTP clients to mount cartridges/fact banks by local filesystem path.")

@@ -1,4 +1,4 @@
-# Depends on: __future__, pathlib, sqlite3, typing, numpy, loom.native.{atlas_mount,silicon_alu,silicon_logic,silicon_oracle_cache,silicon_sandbox,silicon_science,silicon_sqlite,silicon_util} (lazy mlx.core, loom.native.{memory_b,mlx_hooks,stream}).
+# Depends on: __future__, pathlib, sqlite3, typing, numpy, loom.native.{atlas_mount,packs,silicon_alu,silicon_logic,silicon_oracle_cache,silicon_sandbox,silicon_science,silicon_sqlite,silicon_util} (lazy mlx.core, loom.native.{memory_b,mlx_hooks,stream}).
 # Provides: Unified Organ-4 Silicon Co-Processor runtime deck (`SiliconCoprocessorDeck`, `load_silicon_cones`, `encode_memory_b_texts`, `handle_silicon_slash_command`, plus re-exported `wrap_atlas_with_cached_router`, `mount_bundle_cartridge`) with strict validation, authoritative Memory B fact store, OS-contained sandbox, and safe SQLite attachment.
 """Unified Organ-4 Silicon Co-Processor deck & Memory B live text helper for `loom native`."""
 
@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from loom.native.atlas_mount import mount_bundle_cartridge, wrap_atlas_with_cached_router
+from loom.native.packs import ensure_sql_cartridge_mounted
 from loom.native.silicon_alu import GeometricConeGate, find_digit_token_ids, try_eval_math_trigger
 from loom.native.silicon_logic import try_eval_logic_trigger
 from loom.native.silicon_oracle_cache import EpistemicPolicy, PersistentFactCache, assess_epistemic_state
@@ -343,7 +344,16 @@ def handle_silicon_slash_command(
         if line.startswith("/db "):
             arg = line.split(None, 1)[1].strip()
             p_db = deck.attach_db(None if arg in ("off", "close", "none") else arg)
-            print(f"SQLite DB: {p_db or 'detached'}")
+            extra = ""
+            if p_db and model is not None and getattr(model, "_bundle_avail", None):
+                rc_p, exp_rc = getattr(model, "_bundle_router_cache_spec", (None, False))
+                auto_sql = ensure_sql_cartridge_mounted(
+                    model, model._bundle_avail,
+                    lambda nm, fp: mount_bundle_cartridge(model, nm, fp, router_cache=rc_p, explicit_router_cache=exp_rc),
+                )
+                if auto_sql:
+                    extra = f" (auto-mounted +{auto_sql})"
+            print(f"SQLite DB: {p_db or 'detached'}{extra}")
             return True
         if cmd == "/exec":
             src = line.split(None, 1)[1] if " " in line else (extract_python_code(deck.last_assistant_text or (history[-1][1] if history else "")))

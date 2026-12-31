@@ -1,4 +1,4 @@
-# Depends on: __future__, argparse, json, pathlib, sys, time, typing, loom.native.{adaptive_halt,bundle,commands,sensory,silicon_runtime,stream}.
+# Depends on: __future__, argparse, json, pathlib, sys, time, typing, loom.native.{adaptive_halt,bundle,commands,packs,sensory,silicon_runtime,stream}.
 # Provides: Unified ergonomic CLI for custom looped `LoomVResLoop` v1.1–v1.5 models (`loom native chat`, `console`, `generate`, `serve`, `shrinkwrap`, `pack-atlas`, `compile`, `inspect`, `export-geoq4`) with real-time streaming, Silicon Co-Processors, Memory B fact banks, SQLite/Sandbox reflexes, `/compare`, and `<eos>` dial.
 """CLI (`loom native chat|console|generate|serve|shrinkwrap|pack-atlas|compile|inspect|export-geoq4`)."""
 
@@ -14,6 +14,7 @@ from typing import Any
 from loom.native.adaptive_halt import AdaptiveHaltConfig
 from loom.native.bundle import default_native_model_dir, pull_native_model, resolve_native_bundle
 from loom.native.commands import cmd_native_inspect, register_native_extra_commands
+from loom.native.packs import handle_pack_slash_command, plan_initial_loadout, resolve_cartridge_alias
 from loom.native.sensory import load_eos_dial
 from loom.native.silicon_runtime import SiliconCoprocessorDeck, handle_silicon_slash_command, load_silicon_cones, mount_bundle_cartridge
 from loom.native.stream import StreamResult, stream_generate_native
@@ -87,23 +88,26 @@ def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[st
     model = load_native_model(model_path, precision=args.precision, use_geoq4=args.geoq4)
     model._bundle_router_cache_spec = (rc_path, explicit_rc)
     avail: dict[str, Path] = info["cartridges"]
-    to_mount = list(dict.fromkeys((sorted(avail.keys()) if args.mount_all else []) + list(args.mount)))
-    pinned = list(args.pin)
-    if args.chat and "chat_instruct" in avail:
-        if "chat_instruct" not in to_mount:
-            to_mount.insert(0, "chat_instruct")
-        if "chat_instruct" not in pinned:
-            pinned.append("chat_instruct")
+    manifest_packs = info.get("manifest_packs")
+    model._bundle_avail = avail
+    model._bundle_packs = manifest_packs
+    to_mount, pinned, active_pack = plan_initial_loadout(
+        avail, pack=getattr(args, "pack", None), bare=bool(getattr(args, "bare", False)),
+        mount_all=bool(args.mount_all), explicit_mounts=args.mount, explicit_pins=args.pin,
+        chat_mode=bool(args.chat), default_full=bool(getattr(args, "_default_full", False)),
+        has_db=bool(getattr(args, "db", None)), manifest_packs=manifest_packs,
+    )
     if not args.no_route:
         model.enable_cartridge_router(
             tok, max_active=args.route_top_k, surge_threshold=args.surge_threshold, pinned=tuple(pinned),
         )
     for spec in to_mount:
-        fp = avail.get(spec) or (Path(spec).expanduser() if Path(spec).expanduser().is_file() else None)
+        res_nm = resolve_cartridge_alias(spec, avail)
+        fp = avail.get(res_nm) if res_nm is not None else (Path(spec).expanduser() if Path(spec).expanduser().is_file() else None)
         if fp is None:
             print(f"[warn] cartridge '{spec}' not found (available: {sorted(avail)})", file=sys.stderr)
             continue
-        nm = spec if spec in avail else fp.stem.removeprefix("cart_").removesuffix("_folded")
+        nm = res_nm if res_nm is not None else fp.stem.removeprefix("cart_").removesuffix("_folded")
         mount_bundle_cartridge(model, nm, fp, alpha=float(args.cart_alpha), router_cache=rc_path, explicit_router_cache=explicit_rc)
     d_m = getattr(getattr(model, "cfg", None), "d_model", None)
     cones = {} if getattr(args, "no_coprocs", False) else load_silicon_cones(info.get("cones", {}), expected_d_model=d_m)
@@ -124,9 +128,10 @@ def _load_runtime_and_carts(args: argparse.Namespace) -> tuple[Any, Any, dict[st
         model.set_cartridge_pass_mask(args.pass_mask)
     if not getattr(args, "json", False):
         dt_ms = (time.perf_counter() - t0) * 1000.0
+        pk_s = f" | pack={active_pack}" if active_pack else ""
         cp_s = f" | cones={deck.active_cone_names()}" if deck.cones else ""
         mb_s = f" | memB={len(deck.facts)}" if deck.facts else ""
-        print(f"Ready in {dt_ms:.0f} ms | carts={model.list_cartridges()}{cp_s}{mb_s} | donor_ram=0 B", file=sys.stderr, flush=True)
+        print(f"Ready in {dt_ms:.0f} ms{pk_s} | carts={model.list_cartridges()}{cp_s}{mb_s} | donor_ram=0 B", file=sys.stderr, flush=True)
     return model, tok, avail
 
 
@@ -214,7 +219,9 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
     keep_history = bool(args.chat)
     mode_lbl = "Chat" if args.chat else "Base"
     print(f"Loom Native {mode_lbl} | k={k_cur} ({4 + len(model.core) * k_cur}L) | alpha={alpha_cur:.2f} | carts={model.list_cartridges()} | cones={deck.active_cone_names()}")
-    print("Type /help for slash commands (/k, /mount, /coprocs, /fact, /db, /exec, /compare, /quit).")
+    print("Type /help for slash commands (/pack, /packs, /mount, /k, /coprocs, /fact, /db, /exec, /compare, /quit).")
+    m_packs = getattr(model, "_bundle_packs", None)
+    mount_one = lambda nm, fp: mount_bundle_cartridge(model, nm, fp, alpha=alpha_cur, router_cache=rc_path, explicit_router_cache=explicit_rc)
     try:
       while True:
         try:
@@ -224,8 +231,9 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
         if not line: continue
         if line in ("/quit", "/exit"): break
         if line == "/help":
-            print("/k <1..32> | /adaptive on|off | /alpha <f> [cart] | /mask <1111|off> | /mount <name|path> | /unmount <name> | /carts | /coprocs | /alu|/logic|/util|/science|/fact-cone on|off | /fact <text> | /facts <path|clear|off> | /cache <jsonl> | /db <sqlite|off> | /exec [py] | /eos <alpha|off> | /compare <prompt> | /temp <f> | /max <int> | /history | /status | /clear | /quit")
+            print("/pack <full|dev|stem|sql|chat|bare> | /packs | /mount <name|alias|all|path> | /unmount <name|all> | /carts | /k <1..32> | /adaptive on|off | /alpha <f> [cart] | /mask <1111|off> | /coprocs | /alu|/logic|/util|/science|/fact-cone on|off | /fact <text> | /facts <path|clear|off> | /cache <jsonl> | /db <sqlite|off> | /exec [py] | /eos <alpha|off> | /compare <prompt> | /temp <f> | /max <int> | /history | /status | /clear | /quit")
             continue
+        if handle_pack_slash_command(line, model, avail, mount_one, manifest_packs=m_packs): continue
         if handle_silicon_slash_command(line, model, tok, deck, history): continue
         if line == "/clear":
             history.clear(); deck.last_assistant_text = ""; print("Cleared chat history."); continue
@@ -274,21 +282,6 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
             else:
                 print("Load a dial first via --eos-dial <path.safetensors>")
             continue
-        if line.startswith("/mount "):
-            spec = line.split(None, 1)[1].strip()
-            fp = avail.get(spec) or (Path(spec).expanduser() if Path(spec).expanduser().is_file() else None)
-            if fp is None:
-                print(f"Unknown cartridge '{spec}'. Available: {sorted(avail)}")
-            else:
-                nm = spec if spec in avail else fp.stem.removeprefix("cart_").removesuffix("_folded")
-                try:
-                    mount_bundle_cartridge(model, nm, fp, alpha=alpha_cur, router_cache=rc_path, explicit_router_cache=explicit_rc)
-                    print(f"Mounted +{nm}")
-                except (OSError, ValueError, ImportError) as exc:
-                    print(f"[error] {exc}")
-            continue
-        if line.startswith("/unmount "):
-            print(f"Unmounted: {model.unmount_cartridge(line.split()[1])}"); continue
         if line.startswith("/temp "):
             temp_cur = max(0.0, float(line.split()[1])); continue
         if line.startswith("/max "):
@@ -351,9 +344,12 @@ def _add_common_native_args(p: argparse.ArgumentParser, *, chat_defaults: bool =
     p.add_argument("--halt-mode", choices=("self_confidence", "canonical", "hybrid"), default="self_confidence")
     p.add_argument("--pmax-thr", type=float, default=0.45)
     p.add_argument("--k-min", type=int, default=2); p.add_argument("--k-max", type=int, default=8); p.add_argument("--halt-tol", type=float, default=0.06)
-    p.add_argument("--mount", action="extend", nargs="+", default=[], help="Cartridge names or `.safetensors` paths (dense, Tucker, or Atlas) to mount.")
+    p.add_argument("--pack", type=str, default=None, help="Named cartridge pack (full, dev, stem, sql, chat, bare). Default on chat/serve: full.")
+    p.add_argument("--bare", action="store_true", help="Start bare Core OS with 0 cartridges (alias for --pack bare).")
+    p.add_argument("--mount", action="extend", nargs="+", default=[], help="Cartridge names, short aliases (sql, rust, bash, math, science, chat), or paths.")
     p.add_argument("--pin", action="extend", nargs="+", default=[], help="Cartridges pinned always-active alongside routed skills.")
-    p.add_argument("--mount-all", action="store_true", help="Mount all discovered bundle cartridges.")
+    p.add_argument("--mount-all", action="store_true", help="Mount all latest-version bundle cartridges (deduplicated by family).")
+    p.set_defaults(_default_full=chat_defaults)
     p.add_argument("--cart-alpha", type=float, default=1.0, help="Cartridge gain dial (0.0=base, 0.25-0.50=diversity Pareto, 1.0=full).")
     p.add_argument("--pass-mask", type=str, default=None, help="Pass-selective cartridge write mask (e.g. '0011', '0111', or '0.5,0.5,0.5,0.5').")
     p.add_argument("--facts", type=Path, default=None, help="Optional v1.5 Memory B fact bank `.safetensors`.")

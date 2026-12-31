@@ -1,5 +1,5 @@
-# Depends on: __future__, http.server, json, math, pathlib, threading, time, typing, loom.native.stream.
-# Provides: OpenAI-compatible pure-MLX threaded HTTP server (`NativeServerState`, `format_messages_prompt`, `make_native_handler`, `run_native_server`) with SSE streaming, transactional per-request cartridge overrides, catalog-safe `/v1/cartridges` hot-swap, structured OpenAI error responses, and zero-donor-RAM telemetry.
+# Depends on: __future__, http.server, json, math, pathlib, threading, time, typing, loom.native.{packs,stream}.
+# Provides: OpenAI-compatible pure-MLX threaded HTTP server (`NativeServerState`, `format_messages_prompt`, `make_native_handler`, `run_native_server`) with SSE streaming, transactional per-request cartridge/pack overrides, catalog-safe `/v1/cartridges` & `/v1/packs` hot-swap, short-alias resolution, structured OpenAI error responses, and zero-donor-RAM telemetry.
 """OpenAI-compatible pure-MLX threaded HTTP server for Loom-Core (`loom native serve`)."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from loom import __version__
+from loom.native.packs import apply_cartridge_pack, discover_packs, resolve_cartridge_alias
 from loom.native.stream import StreamResult, stream_generate_native
 
 _MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -84,30 +85,24 @@ class NativeServerState:
     """Thread-safe container for loaded `LoomVResLoopMLX`, tokenizer, and hot-swappable cartridge catalog."""
 
     def __init__(
-        self,
-        model: Any,
-        tok: Any,
-        catalog: dict[str, Path],
-        *,
-        model_id: str,
-        default_k: int = 4,
-        default_chat: bool = True,
-        allow_local_paths: bool = False,
+        self, model: Any, tok: Any, catalog: dict[str, Path], *,
+        model_id: str, default_k: int = 4, default_chat: bool = True, allow_local_paths: bool = False,
+        manifest_packs: dict[str, Any] | None = None,
     ) -> None:
-        self.model = model
-        self.tok = tok
-        self.catalog = dict(catalog)
-        self.model_id = str(model_id)
-        self.default_k = int(default_k)
-        self.default_chat = bool(default_chat)
-        self.allow_local_paths = bool(allow_local_paths)
+        self.model, self.tok, self.catalog = model, tok, dict(catalog)
+        self.model_id, self.default_k, self.default_chat = str(model_id), int(default_k), bool(default_chat)
+        self.allow_local_paths, self.manifest_packs = bool(allow_local_paths), manifest_packs
         self.lock = threading.Lock()
 
+    def available_packs(self) -> dict[str, dict[str, Any]]:
+        return discover_packs(self.catalog, self.manifest_packs)
+
     def resolve_cartridge_ref(self, ref: str) -> tuple[str, Path]:
-        """Resolve a catalog name (or local path when `allow_local_paths=True`); raise KeyError/FileNotFoundError otherwise."""
+        """Resolve a catalog name, short alias (`sql`, `rust`), or local path (when `allow_local_paths=True`)."""
         key = str(ref).strip()
-        if key in self.catalog:
-            return key, self.catalog[key]
+        res_nm = resolve_cartridge_alias(key, self.catalog)
+        if res_nm is not None:
+            return res_nm, self.catalog[res_nm]
         if self.allow_local_paths:
             p = Path(key).expanduser()
             if not p.is_file():
@@ -117,19 +112,39 @@ class NativeServerState:
 
     def status_dict(self) -> dict[str, Any]:
         return {
-            "status": "ok",
-            "loom_version": __version__,
-            "model": self.model_id,
-            "default_k": self.default_k,
-            "mounted_cartridges": self.model.list_cartridges(),
-            "available_cartridges": sorted(self.catalog.keys()),
+            "status": "ok", "loom_version": __version__, "model": self.model_id, "default_k": self.default_k,
+            "mounted_cartridges": self.model.list_cartridges(), "available_cartridges": sorted(self.catalog.keys()),
+            "available_packs": sorted(self.available_packs().keys()),
             "fact_bank_facts": 0 if getattr(self.model, "_fact_bank", None) is None else int(self.model._fact_bank.keys.shape[-2]),
             "donor_ram_bytes": 0,
         }
 
 
-def _openai_finish_reason(stopped_reason: str) -> str:
-    return "length" if stopped_reason == "length" else "stop"
+def _openai_finish_reason(stopped_reason: str) -> str: return "length" if stopped_reason == "length" else "stop"
+
+
+def _snap_model(model: Any) -> dict[str, Any]:
+    rt = getattr(model, "_cart_router", None)
+    return {
+        "carts": dict(getattr(model, "_cartridges", {})), "alphas": dict(getattr(model, "_cart_alphas", {})),
+        "baselines": dict(rt.baselines) if rt is not None else None,
+        "pinned": set(rt.pinned) if (rt is not None and hasattr(rt, "pinned")) else None,
+        "routed": getattr(model, "_routed_names", None),
+        "auto_pins": set(getattr(model, "_auto_pinned_carts", ())) if hasattr(model, "_auto_pinned_carts") else None,
+        "mask": getattr(model, "_cart_pass_mask", None), "fb": getattr(model, "_fact_bank", None),
+    }
+
+
+def _restore_model(model: Any, snap: dict[str, Any], *, include_fb_mask: bool = False) -> None:
+    router = getattr(model, "_cart_router", None)
+    if hasattr(model, "_cartridges"): model._cartridges = snap["carts"]
+    if hasattr(model, "_cart_alphas"): model._cart_alphas = snap["alphas"]
+    if router is not None and snap["baselines"] is not None: router.baselines = snap["baselines"]
+    if router is not None and snap["pinned"] is not None: router.pinned = snap["pinned"]
+    if hasattr(model, "_routed_names"): model._routed_names = snap["routed"]
+    if snap["auto_pins"] is not None: model._auto_pinned_carts = snap["auto_pins"]
+    if include_fb_mask and hasattr(model, "_cart_pass_mask"): model._cart_pass_mask = snap["mask"]
+    if include_fb_mask and hasattr(model, "_fact_bank"): model._fact_bank = snap["fb"]
 
 
 def make_native_handler(state: NativeServerState):
@@ -138,28 +153,24 @@ def make_native_handler(state: NativeServerState):
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, code: int, payload: dict[str, Any]) -> None:
             body = json.dumps(payload).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
         def _send_error_json(self, code: int, msg: str, err_type: str = "invalid_request_error") -> None:
             self._send_json(code, {"error": {"message": msg, "type": err_type, "code": code}})
 
-        def log_message(self, fmt: str, *args: Any) -> None:
-            return
+        def log_message(self, fmt: str, *args: Any) -> None: return
 
         def do_GET(self) -> None:
             if self.path == "/health":
-                with state.lock:
-                    payload = state.status_dict()
+                with state.lock: payload = state.status_dict()
                 self._send_json(200, payload)
             elif self.path == "/v1/models":
                 self._send_json(200, {"object": "list", "data": [{"id": state.model_id, "object": "model", "owned_by": "rogueweights"}]})
             elif self.path == "/v1/cartridges":
-                with state.lock:
-                    payload = {"mounted": state.model.list_cartridges(), "available": sorted(state.catalog.keys())}
+                with state.lock: payload = {"mounted": state.model.list_cartridges(), "available": sorted(state.catalog.keys()), "packs": state.available_packs()}
+                self._send_json(200, payload)
+            elif self.path == "/v1/packs":
+                with state.lock: payload = {"mounted": state.model.list_cartridges(), "packs": state.available_packs()}
                 self._send_json(200, payload)
             else:
                 self._send_error_json(404, f"Unknown GET path: {self.path}", "not_found_error")
@@ -196,6 +207,11 @@ def make_native_handler(state: NativeServerState):
 
         def _handle_cartridges_post(self, req: dict[str, Any]) -> None:
             # Validate all mutations before committing any state change (Astra P2-03)
+            pack_req: str | None = None
+            if "pack" in req and req["pack"] is not None:
+                pack_req = str(req["pack"]).strip().lower()
+                if pack_req not in state.available_packs():
+                    raise KeyError(f"Unknown pack {req['pack']!r} (available: {sorted(state.available_packs())})")
             mount_spec: tuple[str, Path, float] | None = None
             if "mount" in req:
                 nm_res, path = state.resolve_cartridge_ref(str(req["mount"]))
@@ -219,20 +235,18 @@ def make_native_handler(state: NativeServerState):
                 else:
                     raise ValueError("Loading arbitrary fact_bank paths requires --allow-local-paths")
             with state.lock:
-                saved_carts = dict(getattr(state.model, "_cartridges", {}))
-                saved_alphas = dict(getattr(state.model, "_cart_alphas", {}))
-                router = getattr(state.model, "_cart_router", None)
-                saved_baselines = dict(router.baselines) if router is not None else None
-                saved_pinned = set(router.pinned) if (router is not None and hasattr(router, "pinned")) else None
-                saved_routed = getattr(state.model, "_routed_names", None)
-                saved_auto_pins = set(getattr(state.model, "_auto_pinned_carts", ())) if hasattr(state.model, "_auto_pinned_carts") else None
-                saved_mask = getattr(state.model, "_cart_pass_mask", None)
-                saved_fb = getattr(state.model, "_fact_bank", None)
+                snap = _snap_model(state.model)
                 try:
+                    if pack_req is not None:
+                        apply_cartridge_pack(state.model, state.catalog, pack_req, lambda n, p: _mount_server_cartridge(state.model, n, p), manifest_packs=state.manifest_packs)
                     if mount_spec is not None:
                         _mount_server_cartridge(state.model, mount_spec[0], mount_spec[1], alpha=mount_spec[2])
                     if "unmount" in req:
-                        state.model.unmount_cartridge(str(req["unmount"]))
+                        u_ref = str(req["unmount"])
+                        if u_ref == "all":
+                            for nm in list(state.model.list_cartridges()): state.model.unmount_cartridge(nm)
+                        else:
+                            state.model.unmount_cartridge(resolve_cartridge_alias(u_ref, {k: True for k in state.model.list_cartridges()}) or u_ref)
                     if alpha_spec is not None:
                         state.model.set_cartridge_alpha(alpha_spec[0], alpha_spec[1])
                     if "pass_mask" in req:
@@ -240,14 +254,7 @@ def make_native_handler(state: NativeServerState):
                     if fb_spec is not None:
                         state.model.mount_fact_bank(fb_spec[1])
                 except Exception:
-                    if hasattr(state.model, "_cartridges"): state.model._cartridges = saved_carts
-                    if hasattr(state.model, "_cart_alphas"): state.model._cart_alphas = saved_alphas
-                    if router is not None and saved_baselines is not None: router.baselines = saved_baselines
-                    if router is not None and saved_pinned is not None: router.pinned = saved_pinned
-                    if hasattr(state.model, "_routed_names"): state.model._routed_names = saved_routed
-                    if saved_auto_pins is not None: state.model._auto_pinned_carts = saved_auto_pins
-                    if hasattr(state.model, "_cart_pass_mask"): state.model._cart_pass_mask = saved_mask
-                    if hasattr(state.model, "_fact_bank"): state.model._fact_bank = saved_fb
+                    _restore_model(state.model, snap, include_fb_mask=True)
                     raise
                 self._send_json(200, state.status_dict())
 
@@ -279,7 +286,12 @@ def make_native_handler(state: NativeServerState):
             cid = f"chatcmpl-loom-{int(time.time() * 1000)}"
             created = int(time.time())
 
+            req_pack = req.get("pack")
             req_carts = req.get("cartridges")
+            if req_pack is not None and req_carts is not None:
+                raise ValueError("Specify either 'pack' or 'cartridges', not both")
+            if req_pack is not None and str(req_pack).strip().lower() not in state.available_packs():
+                raise KeyError(f"Unknown pack {req_pack!r} (available: {sorted(state.available_packs())})")
             resolved_carts: list[tuple[str, Path]] | None = None
             if req_carts is not None:
                 if not isinstance(req_carts, list):
@@ -290,14 +302,10 @@ def make_native_handler(state: NativeServerState):
                 raise ValueError("cart_alpha must be finite")
 
             with state.lock:
-                saved_carts = dict(getattr(state.model, "_cartridges", {}))
-                saved_alphas = dict(getattr(state.model, "_cart_alphas", {}))
-                router = getattr(state.model, "_cart_router", None)
-                saved_baselines = dict(router.baselines) if router is not None else None
-                saved_pinned = set(router.pinned) if (router is not None and hasattr(router, "pinned")) else None
-                saved_routed = getattr(state.model, "_routed_names", None)
-                saved_auto_pins = set(getattr(state.model, "_auto_pinned_carts", ())) if hasattr(state.model, "_auto_pinned_carts") else None
+                snap = _snap_model(state.model)
                 try:
+                    if req_pack is not None:
+                        apply_cartridge_pack(state.model, state.catalog, str(req_pack), lambda n, p: _mount_server_cartridge(state.model, n, p), manifest_packs=state.manifest_packs)
                     if resolved_carts is not None:
                         want = {nm for nm, _ in resolved_carts}
                         for nm in list(state.model.list_cartridges()):
@@ -371,12 +379,7 @@ def make_native_handler(state: NativeServerState):
                         },
                     })
                 finally:
-                    if hasattr(state.model, "_cartridges"): state.model._cartridges = saved_carts
-                    if hasattr(state.model, "_cart_alphas"): state.model._cart_alphas = saved_alphas
-                    if router is not None and saved_baselines is not None: router.baselines = saved_baselines
-                    if router is not None and saved_pinned is not None: router.pinned = saved_pinned
-                    if hasattr(state.model, "_routed_names"): state.model._routed_names = saved_routed
-                    if saved_auto_pins is not None: state.model._auto_pinned_carts = saved_auto_pins
+                    _restore_model(state.model, snap)
 
     return Handler
 

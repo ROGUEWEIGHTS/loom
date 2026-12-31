@@ -212,12 +212,24 @@ def resolve_native_bundle(
         if len(router_caches) == 1:
             router_cache = router_caches[0]
 
+    manifest_packs: dict[str, Any] | None = None
+    for cand_m in (p / "manifest.json", p.parent / "manifest.json"):
+        if cand_m.is_file():
+            try:
+                m_raw = json.loads(cand_m.read_text(encoding="utf-8"))
+                if isinstance(m_raw, dict) and isinstance(m_raw.get("packs"), dict):
+                    manifest_packs = m_raw["packs"]
+            except (OSError, ValueError):
+                pass
+            break
+
     return {
         "weights_path": resolved_weights,
         "config_path": resolved_cfg,
         "tokenizer_path": resolved_tok,
         "cart_dir": resolved_carts,
         "cartridges": discover_native_cartridges(resolved_carts),
+        "manifest_packs": manifest_packs,
         "cone_dir": resolved_cones,
         "cones": discover_silicon_cones(resolved_cones),
         "cone_files": discover_silicon_cone_files(resolved_cones),
@@ -234,6 +246,7 @@ def write_native_bundle_manifest(
     architecture: str = "LoomVResLoopPlus",
     arch_config: dict[str, Any],
     metrics: dict[str, Any] | None = None,
+    packs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Hash all bundle files and write `manifest.json` (`kind='loom_native'`, `schema_version='1.0'`)."""
     root = Path(bundle_dir)
@@ -255,6 +268,8 @@ def write_native_bundle_manifest(
         "metrics": metrics or {},
         "files": files_meta,
     }
+    if packs:
+        manifest["packs"] = packs
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
 
