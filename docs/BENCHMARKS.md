@@ -91,3 +91,26 @@ All weights streamed directly off Hugging Face (`49–61 MB/s`, `28.69 GB` peak 
 | **NVIDIA `Nemotron-3-30B-A3B`** | `30 GB → 2.35 GB` (`7.8%`) | 52L Mamba-2 SSM (`1-Stream Embed+Delta` law) | Verified (`95.8%` Linux / `58.3%` Arabic, `0%` ctrl) |
 | **OpenAI `gpt-oss-120b`** | `63 GB → 2.39 GB` (`3.8%`) | No-shared-expert MoE (`renorm_if_hit` law) | Verified (`91.7%` Arabic / `95.8%` stack, `0%` ctrl) |
 | **Zhipu `GLM-5.3-Flash`** | `204 GB → 14.36 GB` (`7.0%`) | 4-stream `mHC` (`s0` semantic vs `s1–s3` verbatim) | Verified (`66.7%` Arabic vs `-41.7 pp` `s3` ablation) |
+| **Amazon `Ergo-1.1T`** | `1.1T → 17.15 GB` (`GeoQ4Mix`) | 4-bus Hermit Crab `v4` (`loom ergo`, `2/2` exec Python, `WT2 38.84`) | Standalone `loom.ergo` runtime |
+| **NVIDIA `Nemotron-Cascade-3`** | `4.10 GB` BF16 OS | Hybrid Mamba-2 SSM (`131K` vocab, donor for 3-donor Atlas) | Remote-streamed + Behavioral IR donor |
+| **TML `d24-varloop`** | `3.22 GB` BF16 OS | Elastic variable-loop architecture | Remote-streamed (`scry` audited) |
+
+---
+
+## 6. Native `Loom-Core-350M-v1.5` vs `v1.6`, 7-Skill Launch Library & 5 Silicon Cones
+
+- **Core Comparison (`LoomVResLoopV15AsymRad`, `335.2M` params, `0/192` dead heads):**
+  - **`v1.5` P2 (`324.8 MB` GeoQ4):** `val_ppl = 6.0961`, `V0 = 44.88×`, certified **`N=10,000` structured Memory B flagship (`93.1%` swap EM)**, Organ-4 AUROC `0.968 / 0.982` (`-88.9%` Pass-2 cut).
+  - **`v1.6` Step `3,815` (`309.7 MiB` GeoQ4):** `val_ppl = 6.0319`, `V0 = 44.95×`, `$S_5$` `pos2_EOS = 0.0%`, Organ-4 AUROC **`1.0000 / 1.0000`** (`-94.4%` Pass-2 cut), unseen natural `R@1/R@K` **`78.1%/100%`** (`+50.1 pp` @ `N=1,024`, `71.9%/87.5%` @ `N=10k`, `+0.098%` collateral), `N=1,024` structured swap **`15/16` (`93.8%`)** GeoQ4 (`1110` parity). Honest ceiling: `N=10k` structured swap diluted (`56.2%` FP16 / `50%` GeoQ4) and sealed `Showcase 120` open-prose EM stayed `1/120` despite `32.5%` `R@1` (single-slot `256D` `val_pool_w` readout bottleneck).
+- **7-Skill `v1.6` Launch Library (`15.15 MiB`, `16.6×` packed, `0.0` drift, `+0.0000%` causal WT2 PPL, `0/32` false, `7/7` top-1 zero-data routing):**
+  - `chat_v5` (`3.94 MiB` Q3: `6/6` traps, `0/10` over-refusal, `0/12` boiler, `100%` 5-turn `SILVER-FOX`/`$750`), `sql_analyst_v2` (`1.92 MiB`: `24/24` valid / `15/24` exact live SQLite), `rust_systems_v1` (`1.99 MiB`: `3/15 → 13/15` valid), `linux_bash_v1` (`1.97 MiB`: `3/50` strict exact, `47/50` `bash -n`), `science_arc_v1` (`1.87 MiB`: `22%` ARC-Challenge), `gsm8k_math_v1` (`1.97 MiB`: `0 → 2/40`), `myth_literature_v2` (`1.48 MiB`, extracted from `Qwen4-35B` via Charter-pure `wavefront_v2`, `0/16 → 11/16` unseen paraphrase Q&A, `4/16` solo / `5/16` hybrid chat).
+- **All 5 Calibrated `v1.6` Silicon Cones (`65 KiB`, `0/12` false triggers on ALL 5):** `alu 1.0000`, `logic 1.0000`, `util 0.9954`, `science 1.0000`, `fact 0.9444` (spontaneous `90°` computation-vs-memory orthogonality `cos ∈ [-0.089, +0.014]`).
+
+---
+
+## 7. LoomBench v1 Verified System Audit (`v1.6` GeoQ4)
+
+- **Organ 3 Noninterference (`LB-Cartridge`):** SHA-256 unchanged, inactive `alpha=0` & post-unmount bit-exact (`0.0` diff, `0.54 ms` mount), routed neutral BPB `1.28597 == 1.28597` (`0/6` false routes), **`0/12` short-prompt false accepts**, 20-cycle mount stability `0.0` diff.
+- **Organ 4 Silicon & Containment (`LB-Silicon`):** **Independent Silicon-disabled replay `AHS = 1.000`**, **`F1` attribution leakage = `0.000` (`CLEAR`)**, domain error guards `6/6` `op_match`/`solver_exec` (`5/6` typed error text; `sqrt(-1) → i`), compound `2/2` (`100%`), traps `6/6` (`0` false), policy-denial containment `5/5` Python sandbox + `3/3` SQLi blocked (`0` escapes).
+- **Full-Stack `2^3` Factorial Composition (`LB-Composition`):** Strict mutually exclusive state-flip twins `C=0.000 → CS=0.375 → CAS=0.375 → CBS=0.375 → CABS=0.375` (exact 3-organ Shapley `S=+0.375`, zero inter-organ interference `I_AB=I_AS=I_BS=0.000`, `0` damage).
+- **Tier-2 Memory B Dissection (`DD1`):** Inference-time `s_null_override = 0.45` (natural gate) doubles unseen natural `pref_rev` (`37.5% → 70.8%`, `p = 0.008`, `p_null AUROC 0.990`, zero neutral collateral) while confirming `0%` multi-token strict EM is a single-slot `256D` readout bottleneck.

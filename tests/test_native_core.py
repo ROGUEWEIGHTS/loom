@@ -67,6 +67,14 @@ class TestNativeCorePureCPU(unittest.TestCase):
         dec_pin = rp.route_from_energies({"chat_instruct": spurious, "welsh": genuine, "tarot": spurious})
         self.assertEqual(dec_pin.active_names, ("chat_instruct", "welsh"))
 
+        # Short-prompt statistical guard: 1-token BOS spike returns 0.0 and <min_non_bos_tokens abstains (keeping pinned chat)
+        self.assertEqual(score_energy_surge(np.array([999.0], dtype=np.float32), base), 0.0)
+        short_1tok = np.array([999.0], dtype=np.float32)
+        short_4tok = np.array([50.0, 60.0, 55.0, 50.0], dtype=np.float32)
+        self.assertEqual(rp.route_from_energies({"chat_instruct": short_1tok, "welsh": short_1tok}).active_names, ("chat_instruct",))
+        self.assertEqual(rp.route_from_energies({"chat_instruct": short_4tok, "welsh": short_4tok}).active_names, ("chat_instruct",))
+        self.assertEqual(r.route_from_energies({"welsh": short_1tok, "tarot": short_4tok}).active_names, ())
+
     def test_self_confidence_halt_step(self) -> None:
         cfg = AdaptiveHaltConfig(k_min=2, k_max=6, halt_mode="self_confidence", pmax_thr=0.5, stable_steps=2)
         counts = np.zeros(2, dtype=np.int32)
@@ -155,6 +163,8 @@ class TestNativeCorePureCPU(unittest.TestCase):
         self.assertTrue(ns_pull.json)
 
     def test_pull_native_model_aliases_and_geoq4_sha_verification(self) -> None:
+        self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.6"), ("Loom-Core-350M-v1.6", "RogueWeights/Loom-Core-350M-v1.6"))
+        self.assertEqual(resolve_native_model_spec("v1.6"), ("Loom-Core-350M-v1.6", "RogueWeights/Loom-Core-350M-v1.6"))
         self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.5"), ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"))
         self.assertEqual(resolve_native_model_spec("v1.5"), ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"))
         self.assertEqual(resolve_native_model_spec("350m"), ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"))

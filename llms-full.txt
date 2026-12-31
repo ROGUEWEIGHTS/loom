@@ -1,0 +1,84 @@
+# Loom v0.9.0 — Complete Agent Reference (`llms-full.txt`)
+
+> Concise brief: `llms.txt` · Repo: https://github.com/rogueweights/loom · Companion scanner: https://github.com/rogueweights/scry
+> Prebuilt weights: https://huggingface.co/RogueWeights · Showcase: https://rogueweights.com/loom-core/
+> License: Apache-2.0 · 184 pure-CPU/MLX tests
+
+---
+
+## 1. Architecture Overview (Four Modular Runtimes)
+
+1. **`loom` MoE Co-Processor (`loom serve`, `loom chat`, `loom discover`, `loom pack-cart`, `loom remote-*`):**
+   - Extracts tiny structural OSes (`2.5%–6.3%` of weights) + hot-swappable `.loomcart/` expert banks from 35B–512B MoEs (`Qwen4-35B`, `Qwen3.5-397B`, `DeepSeek-V4.1-Flash`, `SU-01`, `Gemma-4-26B`, `Nemotron-3`, `gpt-oss-120b`, `GLM-5.3`).
+   - Attaches them behind an intact local host (`Qwen3.5-4B` or `Dory 2.0 4B`) via Contrastive Specialist Logit Deltas gated by Aitchison KL-surge + `Neural-Sha`.
+2. **`loom native` Custom Looped Core OS (`Loom-Core-150M-v1` & `Loom-Core-350M-v1.2`–`v1.6`):**
+   - 4-Organ pure-MLX brain (`0 B` donor RAM): Organ 1 Core OS (`AsymRad` looped Transformer), Organ 2 `0`-SGD Memory B fact bank (`--fact`/`--facts`/`--facts-cache`), Organ 3 Tucker/Dense Knowledge Cartridges + zero-data routing (`OpenSetAtlasRouterMLX` / `NativeCartridgeRouter`), Organ 4 Silicon Co-Processors (5 zero-byte loop-0 geometric cones + read-only SQLite + OS-isolated AST Python Sandbox).
+3. **`loom driver` Triple-Gauge Orthogonal 27B Drivers:**
+   - Pure-MLX `LoopRes R>=2` + `BlockH128` gauge + zero-replay MTP/draft speculative decoding (`Noema-Riemann-27B-GeoQ4Mix`, `Clean-5-27B-GeoQ4Mix`).
+4. **`loom ergo` Standalone `Ergo-1.1T` Hermit Crab `v4`:**
+   - Pure-MLX standalone runtime with heterogeneous MXFP4 + Bal+Sort Q2/Q3/Q4 hot-swap cartridges and Digit-Locked Silicon ALU.
+
+---
+
+## 2. Complete `loom native` CLI Grammar & Named Packs
+
+### Subcommands
+- `loom native chat` — Zero-flag streaming chat (`--geoq4`, `--pull`, `--pack full`, `--chat` enabled by default).
+- `loom native console` — Interactive console (base mode by default; pass `--chat` for conversational framing).
+- `loom native generate --prompt "..."` — One-shot streaming generation (supports `--json`, `--db`, `--code-fn`/`--code-test`).
+- `loom native serve --port 8790` — OpenAI-compatible HTTP/SSE server (`--pack full` default).
+- `loom native inspect <model_or_dir> [--verify]` — Inspect bundle config, cartridges, cones, and verify SHA-256 `manifest.json`.
+- `loom native export-geoq4` — Export exit+`mem_b`-protected 4-bit `GeoQ4` bundle with source/weights/quantized SHA-256 lineage.
+- `loom native shrinkwrap cart.safetensors -o out.safetensors [--json]` — `126×` Composite-ALS Tucker Q4 compression (requires `rogueweights-scry`).
+- `loom native pack-atlas carts/*.safetensors -o atlas.safetensors [--json]` — Multi-donor `SharedReadAtlasMLX` packing.
+- `loom native compile --ir ir.json --domain <name> --model v1.6 -o out.safetensors [--shrinkwrap]` — Behavioral Knowledge IR compiler (`0.0` chassis drift).
+
+### Model Aliases (`loom.native.bundle.NATIVE_MODEL_ALIASES`)
+- `v1.6` / `loom-core-350m-v1.6` -> `RogueWeights/Loom-Core-350M-v1.6` (`309.7 MiB` GeoQ4, `val_ppl=6.0319`, `1.000` Organ-4 AUROC, `0%` S5 `pos2_EOS`, 7-skill Launch Library `15.34 MiB`, 5 `v1.6` Silicon Cones)
+- `v1.5` / `loom-core-350m-v1.5` / `350m` (default) -> `RogueWeights/Loom-Core-350M-v1.5` (`324.8 MB` GeoQ4, certified `N=10,000` structured Memory B flagship `93.1%`)
+- `v1.4` / `v1.3` / `v1.2` / `150m` (`Loom-Core-150M-v1`)
+
+### Named Packs & Short Aliases (`loom.native.packs`)
+- Packs (`--pack <name>` / `/pack <name>` / `GET /v1/packs`): `full`, `launch7` (on `v1.6`) / `launch6` (on `v1.5`), `dev`, `stem`, `myth` (on `v1.6`), `sql`, `chat`, `bare` (`--bare`).
+- Short aliases (`--mount <alias>` / `/mount <alias>`): `sql`, `rust`, `bash`/`linux`/`shell`, `math`/`gsm8k`, `science`/`arc`, `myth`/`literature`, `tech`, `atlas`, `chat`.
+- **Bundle hygiene rule:** Place at most ONE `router_cache*.npz` inside `cartridges/` (multiple caches trigger `router_cache_ambiguous` fail-closed).
+
+### Interactive REPL Slash Commands (`loom native chat` / `console`)
+- Cartridges & packs: `/packs`, `/pack <name>`, `/mount <name|alias|all|path>`, `/unmount <name|all>`, `/carts`, `/alpha <f> [cart]`, `/mask <1111|off>`
+- Loop & decoding: `/k <1..32>`, `/adaptive on|off`, `/eos <alpha|off>`, `/compare <prompt>`, `/temp <f>`, `/max <int>`, `/history [on|off]`, `/clear`, `/status`, `/quit`
+- Organ 2 Memory B: `/fact <text>`, `/facts <path|clear|off>`, `/cache <jsonl>`
+- Organ 4 Silicon Co-Processors: `/coprocs`, `/alu|/logic|/util|/science|/fact-cone on|off`, `/db <sqlite|off>`, `/exec [python]`
+
+### `loom native serve` HTTP API
+- `GET /health` · `GET /v1/models` · `GET /v1/packs`
+- `GET /v1/cartridges` · `POST /v1/cartridges` (`{"pack": "dev"}`, `{"mount": "myth"}`, `{"unmount": "all"}`, `{"alpha": 0.5}`)
+- `POST /v1/chat/completions` (`stream: true|false`; optional per-request `pack`, `cartridges`, `k_loops`, `cart_alpha`, `pass_mask`; returns `loom_meta` with `routed_cartridges`, `coproc_events`, `tok_s`, `ttft_ms`)
+
+---
+
+## 3. Organ 4 Silicon Co-Processors & Organ 2 Memory B
+
+- **5 Calibrated Loop-0 Geometric Cones (`cones/silicon_*_cone_v16.npz`, `65 KiB` total, `0/12` false triggers):**
+  - `alu`: AST/Fraction exact arithmetic, linear solver, polynomial calculus, digit-gluing mask
+  - `logic`: Z3 SMT & SymPy symbolic logic/algebra with bounded budgets
+  - `util`: Zero-dep CIDR, calendar/leap-year, hex/bitwise, SHA-256, ReDoS-guarded regex, BPE counting
+  - `science`: IUPAC molar mass, stoichiometry balancing, dimensional analysis, SI/CODATA constants
+  - `fact`: Epistemic Oracle detector (`FACT_HIT` / `FACT_MISS` via `Memory B` `m_t` & `p_null`)
+- **2 Explicit-Attach Deterministic Peripherals:**
+  - Read-only SQLite analyst (`--db <path.sqlite>`, `/db`, auto-mounts `sql_analyst_v2`, schema-linker + self-repair, `PRAGMA query_only = ON`, zero UDFs)
+  - OS-isolated AST-guarded Python Sandbox (`--code-fn`, `--code-test`, `/exec`, self-healing reflex loop)
+- **Memory B (`loom.native.memory_b`, `loom.native.eval_instrumentation`):**
+  - Supports `--facts <bank.safetensors>`, `--fact "<=32 tok text>"`, or `--facts-cache <oracle.jsonl>` (mutually exclusive).
+  - LoomBench hooks: `s_null_override` (e.g. `0.45–0.55` on `v1.6` lifts unseen natural `pref_rev` `37.5% -> 70.8%`, `p=0.008`, with zero neutral collateral), `capture_aux`, `pass_aux_history`, and zero-leakage routed continuation scoring.
+
+---
+
+## 4. MoE Co-Processor, Driver & Ergo CLI Summary
+
+- `loom pull --host qwen35_4b --bundle scry` / `loom pull --model Loom-Core-350M-v1.6 --geoq4`
+- `loom demo coprocessor --preset tiny|headline|397b [--mock]`
+- `loom discover {base-glue,wavefront}` · `loom pack-cart --fast-pread` · `loom verify <pkg>` · `loom compat [--stack ...]`
+- `loom remote-inspect <repo>` · `loom remote-extract-core <repo>` · `loom remote-pack-cart <repo>`
+- `loom serve --coprocessor --host qwen35_4b --port 8790` · `loom chat --url http://127.0.0.1:8790`
+- `loom driver {chat,ask,serve,inspect} RogueWeights/Noema-Riemann-27B-GeoQ4Mix`
+- `loom ergo {pull,carts,generate,chat,serve}`

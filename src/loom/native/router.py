@@ -35,12 +35,12 @@ class NativeRouteDecision:
 
 def _drop_bos(token_energies: np.ndarray) -> np.ndarray:
     arr = np.asarray(token_energies, dtype=np.float32).reshape(-1)
-    return arr[1:] if arr.size > 1 else arr
+    return arr[1:] if arr.size > 1 else arr[:0]
 
 
 def fit_energy_baseline(energy_sequences: Sequence[np.ndarray]) -> CartridgeEnergyBaseline:
     """Fit neutral-coset `(mean, p95)` write-energy baseline from non-BOS tokens across neutral probes."""
-    chunks = [_drop_bos(seq) for seq in energy_sequences if np.asarray(seq).size > 0]
+    chunks = [_drop_bos(seq) for seq in energy_sequences if np.asarray(seq).size > 1]
     if not chunks:
         return CartridgeEnergyBaseline(mean=1.0, p95=1.0)
     flat = np.concatenate(chunks, axis=0)
@@ -55,7 +55,8 @@ def score_energy_surge(token_energies: np.ndarray, baseline: CartridgeEnergyBase
 
     Uses `mean(log1p(max(E - p95, 0) / max(p95 - mean, mean, 1e-5)))` over non-BOS tokens so
     broad multi-doc cartridges and sparse distilled cartridges share one bounded scale, preventing
-    single-token suffix spikes from hijacking top-1 routing.
+    single-token suffix spikes from hijacking top-1 routing. Prompts with <= 1 token have no
+    non-BOS tokens to compare against the neutral baseline and return 0.0.
     """
     vals = _drop_bos(token_energies)
     if vals.size == 0:
@@ -99,12 +100,14 @@ class NativeCartridgeRouter:
         max_active: int = 1,
         surge_threshold: float = 0.25,
         secondary_ratio: float = 0.55,
+        min_non_bos_tokens: int = 5,
         probes: Sequence[str] = DEFAULT_NEUTRAL_PROBES,
         pinned: Sequence[str] = (),
     ) -> None:
         self.max_active = max(1, int(max_active))
         self.surge_threshold = float(surge_threshold)
         self.secondary_ratio = float(secondary_ratio)
+        self.min_non_bos_tokens = max(1, int(min_non_bos_tokens))
         self.probes = tuple(probes)
         self.pinned: set[str] = set(pinned)
         self.baselines: dict[str, CartridgeEnergyBaseline] = {}
@@ -122,9 +125,10 @@ class NativeCartridgeRouter:
         routable: dict[str, float] = {}
         for name, en in energies_by_name.items():
             base = self.baselines.get(name, CartridgeEnergyBaseline(mean=1.0, p95=0.0))
+            n_non_bos = int(_drop_bos(en).size)
             sc = score_energy_surge(en, base)
             scores[name] = round(sc, 4)
-            if name not in self.pinned:
+            if name not in self.pinned and n_non_bos >= self.min_non_bos_tokens:
                 routable[name] = sc
         sub = select_active_cartridges(
             routable,

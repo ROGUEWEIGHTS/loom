@@ -146,6 +146,9 @@ class TestNativePacksPureCPU(unittest.TestCase):
         self.assertEqual(select_chat_driver(list(v4_cat)), "chat_v5")
         self.assertNotIn("tech_explain_v1", v4_packs["full"]["cartridges"])
         self.assertEqual(resolve_cartridge_alias("tech", v4_cat), "tech_explain_v1")
+        myth_cat = {**v4_cat, "myth_literature_v2": Path("myth_literature_v2.safetensors")}
+        self.assertEqual(resolve_cartridge_alias("myth", myth_cat), "myth_literature_v2")
+        self.assertEqual(resolve_cartridge_alias("literature", myth_cat), "myth_literature_v2")
 
     def test_cli_flags_manifest_packs_and_repl_commands(self) -> None:
         parser = build_parser()

@@ -18,7 +18,7 @@ pip install -e ".[mlx,dev]"      # includes self-contained pure-MLX runtime
 python -m unittest discover -s tests -v
 ```
 
-All pure-CPU unit tests (23 test modules covering `scry_moe`, `pack`, `runtime`, `native`, `remote_stream`, `wavefront`, `sheaf_cohomology`, and `test_hygiene.py`) run on Linux, macOS, and Windows in ~2.6 seconds with zero GPU or model weights required.
+All pure-CPU/MLX unit tests (`184` tests covering `scry_moe`, `pack`, `runtime`, `native`, `ergo`, `drivers`, `remote_stream`, `wavefront`, `sheaf_cohomology`, `eval_instrumentation`, and `test_hygiene.py`) run in ~8 seconds with zero GPU or downloaded model weights required.
 
 ## Code & Scientific Standards
 

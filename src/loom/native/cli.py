@@ -1,5 +1,5 @@
 # Depends on: __future__, argparse, json, pathlib, sys, time, typing, loom.native.{adaptive_halt,bundle,commands,packs,sensory,silicon_runtime,stream}.
-# Provides: Unified ergonomic CLI for custom looped `LoomVResLoop` v1.1–v1.5 models (`loom native chat`, `console`, `generate`, `serve`, `shrinkwrap`, `pack-atlas`, `compile`, `inspect`, `export-geoq4`) with real-time streaming, Silicon Co-Processors, Memory B fact banks, SQLite/Sandbox reflexes, `/compare`, and `<eos>` dial.
+# Provides: Unified ergonomic CLI for custom looped `LoomVResLoop` v1.1–v1.6 models (`loom native chat`, `console`, `generate`, `serve`, `shrinkwrap`, `pack-atlas`, `compile`, `inspect`, `export-geoq4`) with real-time streaming, Silicon Co-Processors, Memory B fact banks, SQLite/Sandbox reflexes, `/compare`, and `<eos>` dial.
 """CLI (`loom native chat|console|generate|serve|shrinkwrap|pack-atlas|compile|inspect|export-geoq4`)."""
 
 from __future__ import annotations
@@ -329,7 +329,7 @@ def _cmd_native_console(args: argparse.Namespace) -> None:
 
 
 def _add_common_native_args(p: argparse.ArgumentParser, *, chat_defaults: bool = False) -> None:
-    p.add_argument("--model", type=str, default="Loom-Core-350M-v1.5", help="Model alias (v1.5, v1.4, v1.3, v1.2, 150m), bundle dir, or .safetensors.")
+    p.add_argument("--model", type=str, default="Loom-Core-350M-v1.5", help="Model alias (v1.6, v1.5, v1.4, v1.3, v1.2, 150m), bundle dir, or .safetensors.")
     p.add_argument("--models-dir", type=Path, default=None, help="Optional LOOM_HOME directory (default: ~/.cache/loom).")
     p.add_argument("--pull", action="store_true", default=chat_defaults, help="Auto-download --model from Hugging Face Hub if missing.")
     p.add_argument("--tokenizer", type=Path, default=None, help="Optional path to tokenizer.json.")
@@ -346,7 +346,7 @@ def _add_common_native_args(p: argparse.ArgumentParser, *, chat_defaults: bool =
     p.add_argument("--k-min", type=int, default=2); p.add_argument("--k-max", type=int, default=8); p.add_argument("--halt-tol", type=float, default=0.06)
     p.add_argument("--pack", type=str, default=None, help="Named cartridge pack (full, dev, stem, sql, chat, bare). Default on chat/serve: full.")
     p.add_argument("--bare", action="store_true", help="Start bare Core OS with 0 cartridges (alias for --pack bare).")
-    p.add_argument("--mount", action="extend", nargs="+", default=[], help="Cartridge names, short aliases (sql, rust, bash, math, science, chat), or paths.")
+    p.add_argument("--mount", action="extend", nargs="+", default=[], help="Cartridge names, short aliases (sql, rust, bash, math, science, myth, chat), or paths.")
     p.add_argument("--pin", action="extend", nargs="+", default=[], help="Cartridges pinned always-active alongside routed skills.")
     p.add_argument("--mount-all", action="store_true", help="Mount all latest-version bundle cartridges (deduplicated by family).")
     p.set_defaults(_default_full=chat_defaults)
@@ -366,7 +366,7 @@ def _add_common_native_args(p: argparse.ArgumentParser, *, chat_defaults: bool =
 
 
 def add_native_subcommands(sub: Any) -> None:
-    p_nat = sub.add_parser("native", help="Run, shrinkwrap, compile & serve custom looped Loom-Core models (v1.1–v1.5)")
+    p_nat = sub.add_parser("native", help="Run, shrinkwrap, compile & serve custom looped Loom-Core models (v1.1–v1.6)")
     nsub = p_nat.add_subparsers(dest="native_cmd", required=True)
 
     p_chat = nsub.add_parser("chat", help="Zero-friction streaming chat (auto GeoQ4, --pull, /compare, /k, /mount)")

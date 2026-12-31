@@ -4,7 +4,7 @@
 
 Loom separates a large Mixture-of-Experts model into its tiny **Reasoning OS (`2.5%–6.3%` of weights, `2.4–5.5 GB`)** and hot-swappable **Knowledge Cartridges (`.loomcart/`)** discovered via [`scry`](https://github.com/rogueweights/scry) 3D weight geometry. Stream cartridges straight off Hugging Face over HTTPS byte-ranges (`0 GB` full donor download) and serve them behind an intact local Instruct model (`Qwen3.5-4B` or looped `Dory 2.0 4B`) through an OpenAI-compatible API — or run our native looped `LoomVResLoopPlus` core (`loom native`).
 
-> **Pointing an AI agent at this repo?** Have it read **[llms.txt](llms.txt)** for a concise capability brief, differentiation vs. RAG/LoRA, and copy-paste CLI recipes.
+> **Pointing an AI agent at this repo?** Have it read **[llms.txt](llms.txt)** (concise capability brief) or **[llms-full.txt](llms-full.txt)** (complete CLI, pack, Silicon, Memory B & HTTP API reference).
 
 [![Release](https://img.shields.io/badge/Release-v0.9.0-10b981.svg)](pyproject.toml)
 [![CI](https://github.com/rogueweights/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/rogueweights/loom/actions/workflows/ci.yml)
@@ -22,11 +22,11 @@ Loom separates a large Mixture-of-Experts model into its tiny **Reasoning OS (`2
 
 | Breakthrough | What Actually Happened | Skeptic Controls |
 |---|---|---|
-| **Shrinkwrap 3-Donor Carts (`112 KB` Skills & `1.53 MB` 16-Dom Atlas, `0 B` Donor RAM)** | Behavioral Knowledge Compiler (`loom.compiler`) transfers reversible-byte IR across 3 unrelated tokenizers (`Qwen3.5-397B 248K` + `Ergo-1.1T 262K` + `Nemotron-Cascade-3 131K`) onto frozen `319 MB` `Loom-Core-350M-v1.4` (`0.0` drift), shrinkwrapping **`126.3×` (`14.16 MB → 112.1 KB`, `9/9` & `12/12` sealed EM parity)** and **`141–158×` (`699.5 KiB` 8-dom / `1.53 MB` 16-dom Atlas)** with **`0.27 ms` warm Stage-1 routing at `M=1,000`** (`26–27/29` 8-dom oracle EM, `33/57` 16-dom) & **`+0.0000%` causal suffix WT2 PPL**. | Exact `0 B` donor RAM, `0.0` chassis drift, `24/24` NULL on disjoint WT2 (`+0.0000%`), `126/126` live↔offline parity; auto-broad routing kept opt-in; `8 MB` gradient-free Vision Sensory Cartridge (`36/48 = 75%` unseen Color×Shape vs `1/48 = 2.1%` shuffled; `0%` unseen OCR). |
+| **Native 4-Organ `Loom-Core-350M-v1.5`/`v1.6` + 7-Skill Launch Library (`15.34 MiB`) + 5 Silicon Cones (`0 B` Donor RAM)** | Custom looped `LoomVResLoopV15AsymRad` (`310–325 MB` GeoQ4, `0/192` dead heads) + `15.34 MiB` 7-skill Launch Library (`chat_v5`, `sql_analyst_v2`, `gsm8k_math_v1`, `linux_bash_v1`, `rust_systems_v1`, `science_arc_v1`, and `Qwen4-35B`-extracted `myth_literature_v2` shrunk `2,790×`) + 5 calibrated `65 KiB` loop-0 Silicon Cones + `0`-SGD Memory B (`loom native chat`). | Exact `0 B` donor RAM, `0.0` chassis drift, `+0.0000%` causal suffix WT2 PPL (`0/32` false), `7/7` top-1 zero-data routing, `0/12` cone false triggers; **LoomBench v1:** `AHS = 1.0`, `F1 = 0.0` leak, `0` sandbox/SQLi escapes, `0` inter-organ interference (`v1.5` remains certified `N=10k` structured Memory B flagship; `v1.6` adds `val_ppl=6.03`, `1.000` Organ-4 AUROC & `+50.1 pp` natural `R@1`). |
 | **397B Frontier Knowledge on a Mac (`0 GB` full download)** | Streamed `5.52 GB` OS (`2.5%` of `224 GB` `Qwen3.5-397B`) + Hodge-inspired graph-flow Base-Glue + 3 `wavefront_v2` STEM carts (`3.6 GB` each @ `55–61 MB/s`). Cut 397B Prose PPL **`-21.2%`** (`zero_masked`) / **`-19.8%`** (`sym015`) — **`-27.2%`** combined — collapsed `N=36` native NLL **`4.7×` (`6.34 → 1.36`)**, jumped native `tok0` **`0/36 → 19/36`** (`10/12` Pharma), and lifted zero-key `Qwen3.5-4B + 397B` **`10/36 → 18/36` `tok0`** (`21/36` string). | Disjoint random ctrl: **`0/36`** native (`NLL 7.57`), **`10/36`** Co-Proc (`+0.0 pp`). Exact McNemar: **`19:0` (`p = 3.8×10⁻⁶`)** native, **`8:0` (`p = 0.0078`)** Co-Proc. |
 | **Full-BF16 Wavefront `v2` Matches 100% Oracle & Beats Full-35B Probing** | On brand-new `welsh_vocab`, hit **`17/20` (`85%`)** — matching the exact `100%` dynamic `os.pread` ceiling (`16–17/20`; neutral PPL `41.56 → 47.58`). Frozen zero-tuning on Paper #2 `N=80` (Swahili + Finnish), hit **`45/80` (`56.2%`)**, beating even full-35B `prompt_rms` (`38/80`) with zero 35B loads. | Disjoint BF16 ctrl: **`21/80`** (`= Host 21/80`, `+0.0 pp`). Exact McNemar: **`24:0` (`p = 1.2×10⁻⁷`)** — zero task regressions! |
 | **Live Auto-Paging + Lossless Compression** | Across 9 full-BF16 `wavefront_v2` carts, L1 positive-cone isotypical routing + `Neural-Sha` gating hit **`17/18` (`94.4%`)** live auto-routing (`8/8` STEM answers) while BF16 Isogeny Bridge deltas saved **`60.4%` (`12.65 GB`)** losslessly. | Zero manual mounts; `Neural-Sha` separates wrong mounts **`8/8` (`p = 0.0078` two-sided / `0.0039` one-sided)**; preserves public `ARC-Challenge` (`89/100`) & `GSM8K` (`WikiText-2` `18.41 → 19.67`). |
-| **8 Extracted MoE Donors (`26B → 512B`, 7 Labs) + Native Looped Core** | Proven across Qwen4-35B, Qwen3.5-397B, DeepSeek-V4.1-Flash (`512 GB → 12.3 GB` streamed @ `81.6 MB/s`), gpt-oss-120b, GLM-5.3, Nemotron-3, Gemma-4, SU-01 — plus `loom native` (`144M` `LoomVResLoopPlus` with folded SwiGLU cartridges — `0` extra layers @ `177 tok/s`). | Every `.loomcart/` passes strict `discovery_mechanism` enum + SHA-256 verification (`loom verify`). |
+| **11 Extracted MoE Donors (`26B → 1.1T`, 9 Labs) + Native Looped Cores (`150M`–`350M v1.6`)** | Proven across Qwen4-35B, Qwen3.5-397B, DeepSeek-V4.1-Flash (`512 GB → 12.3 GB` streamed @ `81.6 MB/s`), Ergo-1.1T (`loom ergo`), Nemotron-Cascade-3, gpt-oss-120b, GLM-5.3, Nemotron-3, Gemma-4, SU-01, TML-d24 — plus `loom native` (`Loom-Core-350M-v1.5`/`v1.6`). | Every `.loomcart/` passes strict `discovery_mechanism` enum + SHA-256 verification (`loom verify`). |
 
 ---
 
@@ -121,17 +121,22 @@ loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit \
   --manifest pharma_397b.json --out-dir pharma_397b.loomcart
 ```
 
-### Mode D — Pull & Run Our Custom Looped `Loom-Core-350M-v1.5` (`AsymRad + Memory B`) + Shrinkwrap Cartridges
+### Mode D — Pull & Run Our Custom Looped `Loom-Core-350M-v1.5` / `v1.6` (`AsymRad + Memory B + 5 Silicon Cones`)
 ```bash
-# Zero-flag streaming chat (auto-pulls 325 MB GeoQ4 Loom-Core-350M-v1.5 + auto-pins chat_instruct; 156-261 tok/s)
+# Zero-flag streaming chat (auto-pulls GeoQ4 + mounts --pack full, pinning chat_v5 + 5 Silicon Cones)
 loom native chat
+loom native chat --model v1.6 --pack full
 
-# Or pull full FP32 + GeoQ4 + cartridges explicitly & run OpenAI-compatible HTTP server
-loom pull --model Loom-Core-350M-v1.5
-loom native serve --geoq4 --port 8790
+# Named packs (full, launch7, dev, stem, sql, chat, bare), live 0-SGD Memory B facts, SQLite DB & Sandbox
+loom native chat --model v1.6 --pack dev --fact "The launch code for Station Vega is ORION-94."
+loom native generate --model v1.6 --db ./shop.sqlite --prompt "What is the top selling product?"
 
-# Verify bundle SHA-256 & inspect multi-cartridge stackability (v1.4, v1.3, v1.2, 150M-v1 also supported via --model)
-loom native inspect Loom-Core-350M-v1.5 --verify
+# OpenAI-compatible HTTP server with SSE, /v1/packs & transactional /v1/cartridges hot-swap
+loom pull --model Loom-Core-350M-v1.6 --geoq4
+loom native serve --model v1.6 --geoq4 --port 8790
+
+# Verify bundle SHA-256 & inspect multi-cartridge stackability (v1.6, v1.5, v1.4, v1.3, v1.2, 150M-v1 supported)
+loom native inspect Loom-Core-350M-v1.6 --verify
 loom compat --stack /path/to/cart_a.loomcart /path/to/cart_b.loomcart
 ```
 
@@ -151,11 +156,18 @@ loom driver ask RogueWeights/Clean-5-27B-GeoQ4Mix --spec-mode draft "Prove ..."
 loom driver inspect /path/to/Noema-Riemann-27B-GeoQ4Mix
 ```
 
+### Mode F — Standalone `Ergo-1.1T` Hermit Crab `v4` Runtime (`loom ergo`)
+```bash
+loom ergo pull
+loom ergo chat --port 8796      # Standalone pure-MLX runtime with MXFP4/Bal+Sort hot-swap carts & Digit-Locked ALU
+loom ergo serve --port 8796     # OpenAI-compatible /v1/chat/completions + /v1/cartridges
+```
+
 ---
 
 ## Documentation & Deep Dives
 
-- **For AI Agents:** [llms.txt](llms.txt)
+- **For AI Agents:** [llms.txt](llms.txt) · [llms-full.txt](llms-full.txt)
 - **Full Skeptic Audit, Ablations & 8-Donor Benchmarks:** [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
 - **Host × Core × Cartridge Compatibility Matrix:** [COMPATIBILITY.md](COMPATIBILITY.md) (`loom compat`)
 - **Package Format & Strict Schema (`v1.0` manifest / `v1.1` runtime):** [SPEC.md](SPEC.md)

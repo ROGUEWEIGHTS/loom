@@ -11,7 +11,7 @@ All Loom packages are plain directories containing a human-readable `manifest.js
 | **LoomCore OS** | `LoomCore-*/` | `1.64 GB` (SU-01) · `2.84 GB` (Qwen4) · `5.52 GB` (397B) · `12.32 GB` (DeepSeek-V4.1) | Connected structural OS (`DeltaNet/QSA/4-HC`, 60L Hybrid MoE, 48L Qwen3-MoE, or 4-mHC MXFP8 DeepSeek-V4.1) + optional `L00` verbatim tape forge. Auto-detected from `config.json` by `loom.runtime.arch.detect_core_arch`. |
 | **Plato's Key** | `*.loomkey/` | `54–96 MB` (FP16) · **`14.7 MB`** (SVD-600) | Per-bus ridge linear map (`W_key`, `W_scale`) or low-rank SVD-compressed factors (`U_r`, `Vt_r`, `U_scale`, `Vt_scale` via `loom compress-key`) projecting host taps onto donor buses at `L_cut`. |
 | **Knowledge Cartridge** | `*.loomcart/` | `906 MB` (`k=512` Q4) · `~2.1–5.2 GB` (BF16) · `~253 MB` delta | Sparse routed expert weights (`experts.safetensors`), mandatory routing policy (`zero_masked`, `renorm_if_hit`, `kept_mass`, `shrinkage_renorm`), strict `discovery_mechanism` enum, disjoint `control_map`, and SHA-256 digests. |
-| **Native Looped Bundle** | `Loom-Core-*/` (`kind="loom_native"`) | `551 MiB` (FP32) · `100 MiB` (`GeoQ4`) + `12.6 MB` carts | From-scratch contractive looped `LoomVResLoopPlus` core + folded SwiGLU cartridges (`0` extra layers) verified by `loom.native.bundle` (`loom native inspect <bundle> --verify`). |
+| **Native Looped Bundle** | `Loom-Core-*/` (`kind="loom_native"`) | `1.25 GiB` (FP32) · `310–325 MB` (`GeoQ4`) + `~15 MiB` carts + `65 KiB` cones | From-scratch contractive looped `LoomVResLoop` (`v1.1–v1.6`) core + packed cartridges (`dense_balsort`, `tucker_swiglu`, `tucker_1leg`, `shared_read_atlas`, `dense_fp32` sidecars), optional `manifest.json["packs"]`, single `cartridges/router_cache*.npz`, 5 `cones/silicon_*_cone*.npz`, and optional `memory_b/` fact banks verified by `loom.native.bundle` (`loom native inspect <bundle> --verify`). |
 
 ---
 
@@ -57,9 +57,14 @@ Legacy or misleading labels (e.g., `"dual_phase_scry"`) are rejected by `loom ve
 
 ---
 
-## 5. Local HTTP/SSE Serving API (`loom serve`)
+## 5. Local HTTP/SSE Serving APIs (`loom serve` & `loom native serve`)
 
-`loom serve` exposes a zero-dependency OpenAI-compatible HTTP/SSE server (`127.0.0.1:8790` default) behind a single-flight GPU mutex:
-- `GET /health` · `GET /v1/models`
-- `POST /v1/chat/completions` (`stream: true | false`; optional request `"loom": {"auto_page": bool, "mount": [...]}`; responses include `"loom": {"active_cartridges", "page_events", "decode_tok_s", "ttft_ms"}`)
-- `GET /v1/loom/status` · `GET /v1/loom/cartridges` · `POST /v1/loom/mount` · `POST /v1/loom/autopage`
+- **`loom serve` (MoE Co-Processor, `127.0.0.1:8790` default):**
+  - `GET /health` · `GET /v1/models`
+  - `POST /v1/chat/completions` (`stream: true | false`; optional request `"loom": {"auto_page": bool, "mount": [...]}`; responses include `"loom": {"active_cartridges", "page_events", "decode_tok_s", "ttft_ms"}`)
+  - `GET /v1/loom/status` · `GET /v1/loom/cartridges` · `POST /v1/loom/mount` · `POST /v1/loom/autopage`
+- **`loom native serve` (4-Organ Native Looped Core, `127.0.0.1:8790` default):**
+  - `GET /health` · `GET /v1/models` · `GET /v1/packs`
+  - `GET /v1/cartridges` · `POST /v1/cartridges` (catalog-scoped hot-swap: `{"pack": "..."}`, `{"mount": "..."}`, `{"unmount": "...|all"}`, `{"alpha": 0.5}`)
+  - `POST /v1/chat/completions` (`stream: true | false`; optional per-request `pack`, `cartridges`, `k_loops`, `cart_alpha`, `pass_mask`; returns `loom_meta` with `routed_cartridges`, `coproc_events`, `tok_s`, `ttft_ms`)
+- *(See also `loom driver serve` and `loom ergo serve` for 27B LoopRes and standalone Ergo-1.1T OpenAI endpoints.)*

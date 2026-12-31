@@ -20,6 +20,8 @@ _SHORT_ALIAS_PATTERNS: dict[str, tuple[str, ...]] = {
     "gsm8k": ("gsm8k", "math"),
     "science": ("science", "arc"),
     "arc": ("arc", "science"),
+    "myth": ("myth", "literature"),
+    "literature": ("literature", "myth"),
     "tech": ("tech",),
     "atlas": ("atlas",),
 }

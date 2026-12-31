@@ -1,5 +1,5 @@
 # Depends on: __future__, hashlib, json, pathlib, typing.
-# Provides: Pure-CPU manifest schema, SHA-256 verification, cartridge discovery, and asset resolution for custom looped `LoomVResLoop` v1.1–v1.5 release bundles (`Loom-Core-350M-v1.5`, `v1.4`, `v1.3`, `v1.2`, `150M-v1`).
+# Provides: Pure-CPU manifest schema, SHA-256 verification, cartridge discovery, and asset resolution for custom looped `LoomVResLoop` v1.1–v1.6 release bundles (`Loom-Core-350M-v1.6`, `v1.5`, `v1.4`, `v1.3`, `v1.2`, `150M-v1`).
 """Pure-CPU bundle manifest, SHA-256 verification, and asset discovery for Loom native models."""
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ DEFAULT_HF_NATIVE_REPO = "RogueWeights/Loom-Core-350M-v1.5"
 _PACKED_CARTRIDGE_KINDS = frozenset({"dense_fp32", "dense_balsort", "tucker_swiglu", "tucker_1leg", "shared_read_atlas"})
 
 NATIVE_MODEL_ALIASES: dict[str, tuple[str, str]] = {
+    "loom-core-350m-v1.6": ("Loom-Core-350M-v1.6", "RogueWeights/Loom-Core-350M-v1.6"),
+    "v1.6": ("Loom-Core-350M-v1.6", "RogueWeights/Loom-Core-350M-v1.6"),
     "loom-core-350m-v1.5": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
     "v1.5": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
     "loom-core-350m": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
