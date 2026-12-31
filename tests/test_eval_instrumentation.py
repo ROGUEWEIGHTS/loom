@@ -1,4 +1,4 @@
-# Depends on: __future__, unittest, numpy, mlx.core, loom.native.{eval_instrumentation,memory_b,vresloop}.
+# Depends on: __future__, unittest, numpy, mlx.core, loom.native.{eval_instrumentation,memory_b,silicon_runtime,vresloop}.
 # Provides: Unit tests certifying bit-exact single-pass `score_loop_surface_mlx` vs independent `k_loops` parity, `MemoryBReaderMLX` auxiliary capture & overrides, `count_dead_heads_mlx` (FP32 & GeoQ4), `reconciled_active_memory_bytes`, `reset_model_episode_state`, and deterministic `greedy_generate_mlx`.
 """Unit tests for reusable Loom-Core native evaluation instrumentation."""
 
@@ -174,6 +174,27 @@ class TestEvalInstrumentation(unittest.TestCase):
         self.assertEqual(route_a, route_b)
         self.assertAlmostEqual(r_a["gold_first_prob"], r_b["gold_first_prob"], places=5)
         self.assertEqual(r_a["diff_offset"], 2)
+
+    def test_encode_memory_b_texts_truncate_opt_in_and_fail_loud_default(self):
+        from loom.native.eval_instrumentation import encode_memory_b_texts_mlx
+        from loom.native.silicon_runtime import encode_memory_b_texts
+
+        class _WordTok(_DummyTok):
+            def encode(self, text):
+                return [1 + (i % 62) for i, _ in enumerate(text.split())]
+
+        model = _tiny_v15_model()
+        tok = _WordTok()
+        long_fact = "one two three four five six seven eight"
+        with self.assertRaises(ValueError):
+            encode_memory_b_texts(model, tok, [long_fact], max_tokens=4)
+        bank = encode_memory_b_texts(model, tok, [long_fact], max_tokens=4, truncate=True)
+        ref_bank, meta = encode_memory_b_texts_mlx(model, tok, [long_fact], max_tokens=4, truncate=True)
+        self.assertIsNotNone(bank)
+        self.assertTrue(meta[0]["truncated"])
+        self.assertEqual(meta[0]["used_tokens"], 4)
+        np.testing.assert_allclose(np.asarray(bank.keys), np.asarray(ref_bank.keys), atol=1e-6)
+        np.testing.assert_allclose(np.asarray(bank.values), np.asarray(ref_bank.values), atol=1e-6)
 
 
 if __name__ == "__main__":

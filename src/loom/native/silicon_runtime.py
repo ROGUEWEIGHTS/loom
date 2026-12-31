@@ -1,4 +1,4 @@
-# Depends on: __future__, pathlib, sqlite3, typing, numpy, loom.native.{atlas_mount,packs,silicon_alu,silicon_logic,silicon_oracle_cache,silicon_sandbox,silicon_science,silicon_sqlite,silicon_util} (lazy mlx.core, loom.native.{memory_b,mlx_hooks,stream}).
+# Depends on: __future__, pathlib, sqlite3, typing, numpy, loom.native.{atlas_mount,packs,silicon_alu,silicon_logic,silicon_oracle_cache,silicon_sandbox,silicon_science,silicon_sqlite,silicon_util} (lazy mlx.core, loom.native.{eval_instrumentation,mlx_hooks,stream}).
 # Provides: Unified Organ-4 Silicon Co-Processor runtime deck (`SiliconCoprocessorDeck`, `load_silicon_cones`, `encode_memory_b_texts`, `handle_silicon_slash_command`, plus re-exported `wrap_atlas_with_cached_router`, `mount_bundle_cartridge`) with strict validation, authoritative Memory B fact store, OS-contained sandbox, and safe SQLite attachment.
 """Unified Organ-4 Silicon Co-Processor deck & Memory B live text helper for `loom native`."""
 
@@ -57,45 +57,21 @@ def load_silicon_cones(cone_paths: Mapping[str, Path], *, expected_d_model: int 
     return out
 
 
-def encode_memory_b_texts(model: Any, tok: Any, facts: Sequence[str], *, max_tokens: int = 32) -> Any | None:
-    """Encode human-readable <=32-token facts into v1.5 Memory B (`0` SGD); fail loudly on unsupported hosts."""
+def encode_memory_b_texts(
+    model: Any, tok: Any, facts: Sequence[str], *, max_tokens: int = 32, truncate: bool = False,
+) -> Any | None:
+    """Encode human-readable facts into v1.5 Memory B (`0` SGD); fail loudly unless `truncate=True`."""
     if not facts:
         return None
     if getattr(model, "mem_b", None) is None:
         raise ValueError("Host model does not support Memory B (mem_b is None)")
-    import mlx.core as mx
-    from loom.native.memory_b import FactBankMLX
-
-    eos_raw = tok.token_to_id("<eos>")
-    eos_id = 0 if eos_raw is None else int(eos_raw)
     cleaned = [str(f).strip() for f in facts if str(f).strip()]
     if not cleaned:
         return None
-    enc_all: list[list[int]] = []
-    for txt in cleaned:
-        enc = tok.encode(txt)
-        ids = list(enc.ids) if hasattr(enc, "ids") else list(enc)
-        if not ids:
-            raise ValueError(f"Fact encoded to 0 tokens: {txt!r}")
-        if len(ids) > int(max_tokens):
-            raise ValueError(f"Fact exceeds {max_tokens}-token Memory B limit ({len(ids)} tokens): {txt[:64]!r}")
-        enc_all.append(ids)
-    ks, vs = [], []
-    for st in range(0, len(enc_all), 128):
-        batch = enc_all[st : st + 128]
-        ml = max(max(len(e) for e in batch), 2)
-        arr = np.full((len(batch), ml), eos_id, dtype=np.int32)
-        msk = np.zeros((len(batch), ml), dtype=np.bool_)
-        for i, e in enumerate(batch):
-            arr[i, : len(e)] = e
-            msk[i, : len(e)] = True
-        x, v0 = model.embed(mx.array(arr, dtype=mx.int32)), None
-        for layer in model.prelude:
-            x, v0, _ = layer(x, model._cos, model._sin, 0, v0, None)
-        k_b, v_b = model.mem_b.encode_kv(x, fact_mask=mx.array(msk))
-        mx.eval(k_b, v_b)
-        ks.append(k_b); vs.append(v_b)
-    return FactBankMLX(keys=mx.concatenate(ks, axis=0), values=mx.concatenate(vs, axis=0))
+    from loom.native.eval_instrumentation import encode_memory_b_texts_mlx
+
+    bank, _ = encode_memory_b_texts_mlx(model, tok, cleaned, max_tokens=max_tokens, truncate=truncate)
+    return bank
 
 
 class SiliconCoprocessorDeck:
