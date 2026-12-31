@@ -132,6 +132,15 @@ class SiliconLogicTests(unittest.TestCase):
         self.assertIsNotNone(r_diff)
         self.assertEqual(r_diff.value, "12*x^2")
 
+        r_diff2 = try_eval_logic_trigger("Derivative: diff(x^3 * sin(x), x) =")
+        self.assertIsNotNone(r_diff2)
+        self.assertIn("cos(x)", r_diff2.value)
+        self.assertIn("sin(x)", r_diff2.value)
+
+        r_diff3 = try_eval_logic_trigger("Differentiate x^3 * sin(x) with respect to x")
+        self.assertIsNotNone(r_diff3)
+        self.assertEqual(r_diff3.value, r_diff2.value)
+
         r_fac = try_eval_logic_trigger("Factor: factor(x^3 - 1) =")
         self.assertIsNotNone(r_fac)
         self.assertEqual(r_fac.value, "(x - 1)*(x^2 + x + 1)")

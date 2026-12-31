@@ -85,6 +85,15 @@ class TestOpenSetAtlasNative(unittest.TestCase):
         y_ch, _ = tiered(h_sp1)
         self.assertEqual(tiered.last_decision.species_verdict, "chat")
         self.assertAlmostEqual(float(mx.mean(y_ch).item()), 100.0, places=2)
+        # Hybrid chat_on_specialist=False lets routed specialist speak without chat overlay
+        tiered.reset_request(); tiered.set_chat_mode(True, additive=True, chat_on_specialist=False)
+        y_sp_only, _ = tiered(h_sp1)
+        self.assertEqual(tiered.last_decision.species_verdict, "specialist")
+        self.assertAlmostEqual(float(mx.mean(y_sp_only).item()), 2.0, places=2)
+        # 1-token prompt with drop_first=True must abstain (zero post-BOS tokens!)
+        h_1tok = h_sp1[:, :1, :]
+        _, z_1 = spec_rt.score_states_stage1(h_1tok, drop_first=True)
+        self.assertTrue(np.allclose(z_1, 0.0))
 
 
 if __name__ == "__main__":

@@ -99,7 +99,9 @@ _INTEG_DEF_RE = re.compile(
     re.IGNORECASE,
 )
 _DIFF_SYM_RE = re.compile(
-    r"(?:Derivative\s*:\s*)?d(?:\^(\d))?\s*/\s*d([a-z])(?:\^\d)?\s*\((.+)\)\s*=\s*$",
+    r"(?:(?:Derivative\s*:\s*)?d(?:\^(\d))?\s*/\s*d([a-z])(?:\^\d)?\s*\((.+)\)\s*=|"
+    r"(?:Derivative\s*:\s*)?diff\s*\(\s*([^,]+),\s*([a-z])(?:\s*,\s*(\d))?\s*\)\s*=|"
+    r"Differentiate\s+([^\n]+?)\s+with\s+respect\s+to\s+([a-z])\s*[?:=]?)\s*$",
     re.IGNORECASE,
 )
 _ALG_RE = re.compile(
@@ -322,8 +324,13 @@ def try_eval_logic_trigger(text: str, *, backend: str = "auto") -> LogicResult |
                     return _wrap(ans, m.group(0), "symbolic_integral", "sympy")
 
             if m := _DIFF_SYM_RE.search(tail):
-                order = int(m.group(1)) if m.group(1) else 1
-                ans = sympy_diff(m.group(3), m.group(2), order=order)
+                if m.group(3):
+                    expr, var, order = m.group(3), m.group(2), (int(m.group(1)) if m.group(1) else 1)
+                elif m.group(4):
+                    expr, var, order = m.group(4), m.group(5), (int(m.group(6)) if m.group(6) else 1)
+                else:
+                    expr, var, order = m.group(7), m.group(8), 1
+                ans = sympy_diff(expr.strip(), var, order=order)
                 if ans is not None:
                     return _wrap(ans, m.group(0), "symbolic_derivative", "sympy")
 

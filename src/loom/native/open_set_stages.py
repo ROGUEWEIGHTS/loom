@@ -135,11 +135,12 @@ class ThreeSpeciesTieredRouterMLX(nn.Module):
         self.broad_threshold_z, self.broad_prominence_threshold = broad_threshold_z, broad_prominence_threshold
         self.broad_override_margin = broad_override_margin
         self._chat_mode = self._chat_additive = False
+        self._chat_on_specialist = True
         self._latched_decision: ThreeSpeciesDecision | None = None
         self.last_decision: ThreeSpeciesDecision | None = None
 
-    def set_chat_mode(self, enabled: bool, *, additive: bool = False) -> None:
-        self._chat_mode, self._chat_additive = bool(enabled), bool(additive)
+    def set_chat_mode(self, enabled: bool, *, additive: bool = False, chat_on_specialist: bool = True) -> None:
+        self._chat_mode, self._chat_additive, self._chat_on_specialist = bool(enabled), bool(additive), bool(chat_on_specialist)
 
     def reset_request(self) -> None:
         self._latched_decision = None
@@ -197,7 +198,8 @@ class ThreeSpeciesTieredRouterMLX(nn.Module):
                     broad_sel, spec_sel, spec_reason = broad_top1, None, "broad_override"
         use_chat = self._chat_mode and self.chat_executor is not None
         if spec_sel is not None:
-            verdict, sel = ("chat+specialist", (self.chat_name, spec_sel)) if use_chat else ("specialist", (spec_sel,))
+            stack_chat = use_chat and self._chat_on_specialist
+            verdict, sel = ("chat+specialist", (self.chat_name, spec_sel)) if stack_chat else ("specialist", (spec_sel,))
         elif broad_sel is not None:
             verdict, sel = ("chat+broad", (self.chat_name, broad_sel)) if use_chat else ("broad", (broad_sel,))
         elif use_chat:

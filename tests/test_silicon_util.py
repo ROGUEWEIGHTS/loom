@@ -102,6 +102,25 @@ class SiliconUtilTests(unittest.TestCase):
         for p in bad:
             self.assertIsNone(try_eval_util_trigger(p), msg=f"Unexpected trigger on: {p!r}")
 
+    def test_qa_error_guards_hex_add_and_unquoted_count(self) -> None:
+        r_date = try_eval_util_trigger("What day of the week was 1900-02-29?")
+        self.assertIsNotNone(r_date)
+        self.assertEqual(r_date.kind, "invalid_date")
+        self.assertIn("INVALID DATE", r_date.value)
+
+        r_rx = try_eval_util_trigger('regex_findall(r"(", "abc") =')
+        self.assertIsNotNone(r_rx)
+        self.assertEqual(r_rx.kind, "invalid_regex")
+        self.assertIn("INVALID REGEX", r_rx.value)
+
+        r_hex = try_eval_util_trigger("0xFF + 0x10 =")
+        self.assertIsNotNone(r_hex)
+        self.assertEqual(r_hex.value, "0x10F")
+
+        r_nl = try_eval_util_trigger("How many times does the letter r appear in strawberry?")
+        self.assertIsNotNone(r_nl)
+        self.assertEqual(r_nl.value, "3")
+
 
 if __name__ == "__main__":
     unittest.main()

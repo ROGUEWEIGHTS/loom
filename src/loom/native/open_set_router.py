@@ -208,8 +208,12 @@ class OpenSetAtlasRouterMLX(nn.Module):
         if not self._names:
             return np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.float64)
         h = hc_f32[0] if hc_f32.ndim == 3 else hc_f32
-        if drop_first and int(h.shape[0]) > 1:
+        if drop_first:
+            if int(h.shape[0]) <= 1:
+                z0 = np.zeros((len(self._names),), dtype=np.float64)
+                return z0, z0
             h = h[1:]
+        t_eff = int(h.shape[0])
         if self.scoring_mode == "raw_subspace_wf":
             hn = h / mx.maximum(mx.sqrt(mx.sum(h * h, axis=-1, keepdims=True)), 1e-6)
             proj = mx.einsum("td,mdr->mtr", hn, self._w_bank_mx)
@@ -224,7 +228,11 @@ class OpenSetAtlasRouterMLX(nn.Module):
             raw_mx = mx.mean((mx.power(mx.maximum(en / rf, 1e-6), 1.0 / 3.0) - (1.0 - c)) / mx.sqrt(c), axis=1)
         else:
             raw_mx = mx.mean(en, axis=1)
-        z_mx = (raw_mx - self._p_mu_mx) / self._p_sd_mx
+        if self.scoring_mode.endswith("_wh") and t_eff < 24:
+            sd_eff = mx.sqrt(self._p_sd_mx * self._p_sd_mx + max(0.0, 1.0 / float(t_eff) - 1.0 / 24.0))
+        else:
+            sd_eff = self._p_sd_mx
+        z_mx = (raw_mx - self._p_mu_mx) / sd_eff
         mx.eval(raw_mx, z_mx)
         return np.asarray(raw_mx, dtype=np.float64), np.asarray(z_mx, dtype=np.float64)
 

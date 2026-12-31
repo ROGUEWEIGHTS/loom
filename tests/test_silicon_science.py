@@ -81,6 +81,27 @@ class SiliconScienceTests(unittest.TestCase):
         for p in bad:
             self.assertIsNone(try_eval_science_trigger(p), msg=f"Unexpected trigger on: {p!r}")
 
+    def test_qa_science_guards_and_symbolic_dims(self) -> None:
+        r_bal = try_eval_science_trigger("Balance: Fe + O2 -> Fe2O3")
+        self.assertIsNotNone(r_bal)
+        self.assertEqual(r_bal.value, "4 Fe + 3 O2 -> 2 Fe2O3")
+
+        r_imp = try_eval_science_trigger("Balance: H2O -> Au =")
+        self.assertIsNotNone(r_imp)
+        self.assertIn("UNSOLVABLE STOICHIOMETRY", r_imp.value)
+
+        r_unk = try_eval_science_trigger("What is the molar mass of Xz2O3?")
+        self.assertIsNotNone(r_unk)
+        self.assertIn("UNKNOWN FORMULA", r_unk.value)
+
+        r_dm = try_eval_science_trigger("Check dimensions: F = m * v")
+        self.assertIsNotNone(r_dm)
+        self.assertIn("DIMENSION MISMATCH", r_dm.value)
+
+        r_ok = try_eval_science_trigger("Check dimensions: F = m * a")
+        self.assertIsNotNone(r_ok)
+        self.assertIn("DIMENSIONALLY VALID", r_ok.value)
+
 
 if __name__ == "__main__":
     unittest.main()

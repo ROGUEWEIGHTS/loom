@@ -59,6 +59,12 @@ class TestSiliconALU(unittest.TestCase):
         vocab = ["hello", "0", "42", " 5", "9x", "abc"]
         self.assertEqual(find_digit_token_ids(len(vocab), lambda i: vocab[i]), [1, 2, 4])
 
+    def test_explicit_math_error_guards(self) -> None:
+        self.assertEqual(try_eval_math_trigger("Compute 100 / 0 ="), ("arithmetic_error", " undefined (division by zero)"))
+        self.assertEqual(try_eval_math_trigger("Compute 2 ^ 10000 ="), ("arithmetic_error", " overflow (exponent > 32)"))
+        self.assertEqual(try_eval_math_trigger("Compute sqrt(-1) ="), ("sqrt_complex", " i"))
+        self.assertEqual(try_eval_math_trigger("sqrt(-9) ="), ("sqrt_complex", " 3i"))
+
 
 if __name__ == "__main__":
     unittest.main()

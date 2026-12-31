@@ -93,7 +93,7 @@ _CODE_ASSIGN_RE = re.compile(r"^\s{2,}[A-Za-z_][A-Za-z0-9_]*\s*=")
 
 _MOLAR_RE = re.compile(r"(?:Molar\s+mass\s+of|Chemistry\s*:\s*molar\s+mass\s+of)\s+([A-Za-z0-9\(\)\[\]·•.*]+)\s*(?:=|:|\?)\s*$", re.IGNORECASE)
 _MASS_PCT_RE = re.compile(r"(?:Mass\s+percent\s+of|Percent\s+by\s+mass\s+of)\s+([A-Z][a-z]?)\s+in\s+([A-Za-z0-9\(\)\[\]·•.*]+)\s*(?:=|:|\?)\s*$", re.IGNORECASE)
-_BALANCE_RE = re.compile(r"(?:Balance(?:\s+equation)?\s*:|Stoichiometry\s*:)\s*([^\n=?]+(?:->|→|=>)[^\n=?]+?)\s*(?:=|:|\?)\s*$", re.IGNORECASE)
+_BALANCE_RE = re.compile(r"(?:Balance(?:\s+equation)?\s*:|Stoichiometry\s*:)\s*([^\n=?]+(?:->|→|=>)[^\n=?]+?)\s*(?:=|:|\?)?\s*$", re.IGNORECASE)
 _G_TO_MOL_RE = re.compile(r"(?:Moles\s+in|Convert)\s+(\d+(?:\.\d+)?)\s*g\s+(?:of\s+)?([A-Za-z0-9\(\)\[\]·•.*]+)\s+(?:to\s+mol|moles?)\s*[=?:]?\s*$", re.IGNORECASE)
 _UNIT_CONV_RE = re.compile(
     r"(?:Convert|Unit\s+conversion)\s*:?\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*°?([A-Za-z0-9*/^.-]+)\s+(?:to|in)\s+°?([A-Za-z0-9*/^.-]+)\s*[=?:]?\s*$",
@@ -103,6 +103,20 @@ _DIM_CHECK_RE = re.compile(
     r"(?:Dimensions?|DimCheck|Physics\s+check)\s*:\s*(-?\d+(?:\.\d+)?)\s*([A-Za-z0-9*/^.-]+)\s*([+\-*/])\s*(-?\d+(?:\.\d+)?)\s*([A-Za-z0-9*/^.-]+)\s*[=?:]?\s*$",
     re.IGNORECASE,
 )
+_DIM_EQ_RE = re.compile(
+    r"(?:Check\s+dimensions?|DimEq|Dimensional\s+check)\s*:\s*([A-Za-z0-9*/^.\s]+?)\s*=\s*([A-Za-z0-9*/^.\s]+?)\s*[?:]?\s*$",
+    re.IGNORECASE,
+)
+_PHYS_SYMS: dict[str, Dim] = {
+    "m": (1, 0, 0, 0, 0, 0, 0), "L": (0, 1, 0, 0, 0, 0, 0), "x": (0, 1, 0, 0, 0, 0, 0),
+    "d": (0, 1, 0, 0, 0, 0, 0), "r": (0, 1, 0, 0, 0, 0, 0), "h": (0, 1, 0, 0, 0, 0, 0),
+    "t": (0, 0, 1, 0, 0, 0, 0), "v": (0, 1, -1, 0, 0, 0, 0), "c": (0, 1, -1, 0, 0, 0, 0),
+    "a": (0, 1, -2, 0, 0, 0, 0), "g": (0, 1, -2, 0, 0, 0, 0), "F": (1, 1, -2, 0, 0, 0, 0),
+    "p": (1, 1, -1, 0, 0, 0, 0), "E": (1, 2, -2, 0, 0, 0, 0), "W": (1, 2, -2, 0, 0, 0, 0),
+    "K": (1, 2, -2, 0, 0, 0, 0), "P": (1, 2, -3, 0, 0, 0, 0), "A": (0, 2, 0, 0, 0, 0, 0),
+    "rho": (1, -3, 0, 0, 0, 0, 0), "q": (0, 0, 1, 1, 0, 0, 0), "I": (0, 0, 0, 1, 0, 0, 0),
+    "V": (1, 2, -3, -1, 0, 0, 0), "R": (1, 2, -3, -2, 0, 0, 0), "f": (0, 0, -1, 0, 0, 0, 0),
+}
 _PHOTON_RE = re.compile(r"(?:Photon\s+energy\s+(?:at|for))\s+(\d+(?:\.\d+)?)\s*(nm|um|m)\s*[=?:]?\s*$", re.IGNORECASE)
 _LORENTZ_RE = re.compile(r"(?:Lorentz\s+factor|gamma)\s+(?:at|for)\s+v\s*=\s*(0?\.\d+)\s*c\s*[=?:]?\s*$", re.IGNORECASE)
 _IDEAL_GAS_RE = re.compile(
@@ -235,6 +249,30 @@ def check_dimensional_expr(v1: float, u1: str, op: str, v2: float, u2: str) -> s
     raise ValueError("Invalid dimensional operation")
 
 
+def _parse_phys_dim(expr: str) -> Dim:
+    """Parse symbolic physics product/quotient like `m * v`, `m * a`, `m * v^2 / 2` into 7D SI dim."""
+    s = expr.strip()
+    num_s, den_s = s.split("/", 1) if "/" in s else (s, "")
+    dim = _D0
+
+    def _apply(part: str, sign: int) -> None:
+        nonlocal dim
+        for atom in re.split(r"[*·\s]+", part.strip("() ")):
+            atom = atom.strip()
+            if not atom or re.fullmatch(r"\d+(?:\.\d+)?", atom):
+                continue
+            m = re.fullmatch(r"([A-Za-z]+)(?:\^(-?\d+))?", atom)
+            if not m or m.group(1) not in _PHYS_SYMS:
+                raise ValueError(f"Unknown physics symbol: {atom!r}")
+            exp = int(m.group(2)) if m.group(2) else 1
+            dim = _dim_add(dim, _dim_mul(_PHYS_SYMS[m.group(1)], sign * exp))
+
+    _apply(num_s, +1)
+    if den_s:
+        _apply(den_s, -1)
+    return dim
+
+
 def try_eval_science_trigger(text: str) -> ScienceResult | None:
     """Detect and solve a chemistry/physics/dimensional-analysis trigger at text tail (zero eval())."""
     if _looks_like_code_or_sql(text):
@@ -250,9 +288,13 @@ def try_eval_science_trigger(text: str) -> ScienceResult | None:
             bal = balance_chemical_equation(m.group(1))
             if bal is not None:
                 return _wrap(bal, m.group(1), "stoichiometry_balance")
+            return _wrap("UNSOLVABLE STOICHIOMETRY (elements do not balance)", m.group(1), "stoichiometry_error")
 
         if m := _MOLAR_RE.search(tail):
-            mm = molar_mass(m.group(1))
+            try:
+                mm = molar_mass(m.group(1))
+            except ValueError as exc:
+                return _wrap(f"UNKNOWN FORMULA ({exc})", m.group(1), "molar_mass_error")
             return _wrap(f"{mm:.3f} g/mol", m.group(1), "molar_mass")
 
         if m := _MASS_PCT_RE.search(tail):
@@ -267,6 +309,12 @@ def try_eval_science_trigger(text: str) -> ScienceResult | None:
         if m := _DIM_CHECK_RE.search(tail):
             ans = check_dimensional_expr(float(m.group(1)), m.group(2), m.group(3), float(m.group(4)), m.group(5))
             return _wrap(ans, m.group(0), "dimensional_check")
+
+        if m := _DIM_EQ_RE.search(tail):
+            dl, dr = _parse_phys_dim(m.group(1)), _parse_phys_dim(m.group(2))
+            if dl == dr:
+                return _wrap(f"DIMENSIONALLY VALID ({_fmt_dim(dl)})", m.group(0), "dimensional_eq_check")
+            return _wrap(f"DIMENSION MISMATCH ({_fmt_dim(dl)} != {_fmt_dim(dr)})", m.group(0), "dimensional_eq_check")
 
         if m := _UNIT_CONV_RE.search(tail):
             ans = convert_units(float(m.group(1)), m.group(2), m.group(3))

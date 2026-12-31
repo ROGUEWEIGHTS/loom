@@ -22,7 +22,7 @@ _CODE_ASSIGN_RE = re.compile(r"^\s{2,}[A-Za-z_][A-Za-z0-9_]*\s*=")
 _ARITH_PARENS_RE = re.compile(r"(?<![A-Za-z0-9_])(\(?-?\d+(?:\.\d+)?(?:\s*(?:\^|\*\*|[+\-*/%×÷])\s*\(?-?\d+(?:\.\d+)?\)?)+)\s*=\s*$")
 _ARITH_RE = re.compile(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:\s*(?:\^|\*\*|[+\-*/%×÷])\s*(?:\([^()=]+\)|-?\d+(?:\.\d+)?))+)\s*=\s*$")
 _LOG_RE = re.compile(r"log_(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*$", re.IGNORECASE)
-_SQRT_RE = re.compile(r"(?:sqrt|√)\s*\(?\s*(\d+(?:\.\d+)?)\s*\)?\s*=\s*$", re.IGNORECASE)
+_SQRT_RE = re.compile(r"(?:sqrt|√)\s*\(?\s*(-?\d+(?:\.\d+)?)\s*\)?\s*=\s*$", re.IGNORECASE)
 _FACT_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{1,2})\s*!\s*=\s*$")
 _LIN_TRIGGER_RE = re.compile(r"(?:then\s+|,\s*|\n\s*|:\s*)([a-z])\s*=\s*$", re.IGNORECASE)
 _DERIV_TRIG_RE = re.compile(
@@ -142,7 +142,7 @@ def _fmt_frac(val: Fraction) -> str:
     return f"{val.numerator}/{val.denominator}"
 
 
-def _safe_eval_arith_ast(expr: str) -> Fraction | None:
+def _safe_eval_arith_ast(expr: str) -> Fraction | str | None:
     cleaned = expr.replace("×", "*").replace("÷", "/").replace("^", "**").strip()
     if not cleaned or len(cleaned) > 120 or not re.fullmatch(r"[0-9.\s+\-*/%()]+", cleaned):
         return None
@@ -171,12 +171,16 @@ def _safe_eval_arith_ast(expr: str) -> Fraction | None:
                 if r == 0: raise ZeroDivisionError
                 return l % r
             if isinstance(node.op, ast.Pow):
-                if r.denominator != 1 or abs(r.numerator) > 32: raise ValueError("exp bounds")
+                if r.denominator != 1 or abs(r.numerator) > 32: raise OverflowError("exponent > 32")
                 return l ** r.numerator
         raise ValueError("unsupported AST")
 
     try:
         return _walk(tree)
+    except ZeroDivisionError:
+        return "undefined (division by zero)"
+    except OverflowError as exc:
+        return f"overflow ({exc})"
     except Exception:
         return None
 
@@ -314,6 +318,9 @@ def try_eval_math_trigger(text: str) -> tuple[str, str] | None:
         if val >= 0:
             res = math.sqrt(val)
             return ("sqrt", f" {int(round(res))}" if abs(res - round(res)) < 1e-9 else f" {res:.6g}")
+        mag = math.sqrt(-val)
+        m_s = "" if abs(mag - 1.0) < 1e-9 else (str(int(round(mag))) if abs(mag - round(mag)) < 1e-9 else f"{mag:.6g}")
+        return ("sqrt_complex", f" {m_s}i")
 
     m_ft = _FACT_RE.search(last_line)
     if m_ft:
@@ -342,6 +349,8 @@ def try_eval_math_trigger(text: str) -> tuple[str, str] | None:
         expr = m_ar.group(1)
         if re.search(r"[+\-*/%×÷^]", expr.lstrip("-")):
             val = _safe_eval_arith_ast(expr)
+            if isinstance(val, str):
+                return ("arithmetic_error", f" {val}")
             if val is not None:
                 return ("arithmetic", f" {_fmt_frac(val)}")
 

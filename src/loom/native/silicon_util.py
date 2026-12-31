@@ -35,7 +35,7 @@ _CODE_ASSIGN_RE = re.compile(r"^\s{2,}[A-Za-z_][A-Za-z0-9_]*\s*=")
 # 1. Bitwise, Hex, Binary, Octal & Popcount
 _BIT_EXPR_RE = re.compile(
     r"(?:Bitwise\s*:\s*)?((?:~?\s*\(?-?(?:0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|\d+)\)?)"
-    r"(?:\s*(?:\^|&|\||<<|>>)\s*~?\s*\(?-?(?:0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|\d+)\)?)+)\s*=\s*$"
+    r"(?:\s*(?:\^|&|\||<<|>>|[+\-])\s*~?\s*\(?-?(?:0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|\d+)\)?)+)\s*=\s*$"
 )
 _BASE_CONV_RE = re.compile(r"(?:Base\s*:\s*)?(hex|bin|oct|popcount)\s*\(\s*(0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|\d+)\s*\)\s*=\s*$", re.IGNORECASE)
 _INT_BASE_RE = re.compile(r"(?:Base\s*:\s*)?int\s*\(\s*[\"']([0-9a-fA-FxXbBoO_]+)[\"']\s*,\s*(\d+)\s*\)\s*=\s*$")
@@ -76,6 +76,10 @@ _B64_RE = re.compile(r"(?:Encode\s*:\s*|Decode\s*:\s*)?(base64_encode|base64_dec
 # 5. Exact BPE-Hostile Character Counting, Length & Reversal
 _CHAR_COUNT_RE = re.compile(
     r"(?:How\s+many\s+(?:times\s+does\s+(?:the\s+letter\s+)?)?|Count\s+(?:the\s+letter\s+)?)[\"']([^\"']{1,8})[\"']\s+(?:appear\s+)?in\s+[\"']([^\"']{1,200})[\"']\s*[?:=]?\s*$",
+    re.IGNORECASE,
+)
+_CHAR_COUNT_NL_RE = re.compile(
+    r"(?:How\s+many\s+times\s+does\s+the\s+letter|Count\s+the\s+letter)\s+([A-Za-z])\s+(?:appear\s+)?in\s+(?:the\s+word\s+)?([A-Za-z0-9_-]{2,80})\s*[?:=]?\s*$",
     re.IGNORECASE,
 )
 _STR_LEN_RE = re.compile(r"(?:String\s+length\s+of|len\s*\()\s*([\"'])(.*?)\1\s*\)?\s*[?:=]?\s*$", re.IGNORECASE)
@@ -142,6 +146,10 @@ def _eval_bitwise_ast(node: ast.AST) -> int:
             return l & r
         if isinstance(node.op, ast.BitOr):
             return l | r
+        if isinstance(node.op, ast.Add):
+            return l + r
+        if isinstance(node.op, ast.Sub):
+            return l - r
         if isinstance(node.op, ast.LShift):
             if not (0 <= r <= 128):
                 raise ValueError("Shift out of bounds")
@@ -178,14 +186,12 @@ def try_eval_util_trigger(text: str) -> UtilResult | None:
         return UtilResult(value=val, expr=expr.strip(), kind=kind, solver_ms=round((time.perf_counter() - t0) * 1000.0, 3))
 
     try:
-        # 1. Bitwise & base conversions (bare decimal `2^10 =` is exponentiation in ALU, not XOR!)
+        # 1. Bitwise & hex/bin/oct arithmetic (bare decimal `2^10 =` or `2+3 =` stays in ALU!)
         if m := _BIT_EXPR_RE.search(tail):
             expr = m.group(1).strip()
-            has_bit_hint = (
-                bool(re.search(r"(?:0x|0b|0o|&|\||<<|>>|~)", expr, re.IGNORECASE))
-                or bool(re.search(r"Bitwise\s*:", m.group(0), re.IGNORECASE))
-            )
-            if has_bit_hint:
+            has_base_lit = bool(re.search(r"(?:0x|0b|0o)", expr, re.IGNORECASE))
+            has_bit_op = bool(re.search(r"(?:&|\||<<|>>|~)", expr)) or (bool(re.search(r"\^", expr)) and bool(re.search(r"Bitwise\s*:", m.group(0), re.IGNORECASE)))
+            if has_base_lit or has_bit_op:
                 tree = ast.parse(expr, mode="eval").body
                 val = _eval_bitwise_ast(tree)
                 return _wrap(_fmt_bitwise(expr, val), expr, "bitwise")
@@ -226,15 +232,24 @@ def try_eval_util_trigger(text: str) -> UtilResult | None:
 
         # 3. Exact calendar, day-of-week, date arithmetic & timezones
         if m := _DOW_RE.search(tail):
-            d = date.fromisoformat(m.group(1))
+            try:
+                d = date.fromisoformat(m.group(1))
+            except ValueError:
+                return _wrap(f"INVALID DATE ({m.group(1)})", m.group(1), "invalid_date")
             return _wrap(d.strftime("%A"), m.group(1), "day_of_week")
 
         if m := _DAYS_BETWEEN_RE.search(tail):
-            d1, d2 = date.fromisoformat(m.group(1)), date.fromisoformat(m.group(2))
+            try:
+                d1, d2 = date.fromisoformat(m.group(1)), date.fromisoformat(m.group(2))
+            except ValueError:
+                return _wrap(f"INVALID DATE ({m.group(1)}, {m.group(2)})", m.group(0), "invalid_date")
             return _wrap(str(abs((d2 - d1).days)), f"{d1}..{d2}", "days_between")
 
         if m := _DATE_OFFSET_RE.search(tail):
-            d = date.fromisoformat(m.group(1))
+            try:
+                d = date.fromisoformat(m.group(1))
+            except ValueError:
+                return _wrap(f"INVALID DATE ({m.group(1)})", m.group(1), "invalid_date")
             delta = int(m.group(3)) * (1 if m.group(2) == "+" else -1)
             return _wrap((d + timedelta(days=delta)).isoformat(), m.group(0), "date_offset")
 
@@ -265,7 +280,7 @@ def try_eval_util_trigger(text: str) -> UtilResult | None:
             return _wrap(raw.decode("utf-8"), m.group(0), "base64_decode")
 
         # 5. Exact BPE-hostile string counting, length & reversal
-        if m := _CHAR_COUNT_RE.search(tail):
+        if m := (_CHAR_COUNT_RE.search(tail) or _CHAR_COUNT_NL_RE.search(tail)):
             needle, haystack = m.group(1), m.group(2)
             cnt = haystack.lower().count(needle.lower()) if len(needle) == 1 else haystack.count(needle)
             return _wrap(str(cnt), f"count({needle!r}, {haystack!r})", "char_count")
@@ -288,7 +303,10 @@ def try_eval_util_trigger(text: str) -> UtilResult | None:
                 or len(re.findall(r"(?<!\\)(?:[+*?]|\{\d+,)", pat)) > 3
             ):
                 return None
-            re.compile(pat)
+            try:
+                re.compile(pat)
+            except re.error as exc:
+                return _wrap(f"INVALID REGEX ({exc})", m.group(0), "invalid_regex")
             ans_rx = _run_regex_bounded(pat, fn, text_in, timeout_s=0.15)
             if ans_rx is not None:
                 return _wrap(ans_rx, m.group(0), fn)

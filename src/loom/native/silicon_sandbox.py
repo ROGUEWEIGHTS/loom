@@ -53,10 +53,8 @@ def _os_sandbox_prefix(workdir: str) -> tuple[str, ...] | None:
             return tuple(cmd)
     return None
 
-_ALLOWED_IMPORTS = frozenset({
-    "math", "fractions", "decimal", "collections", "itertools", "functools",
-    "heapq", "bisect", "string", "re", "statistics", "operator",
-})
+_ALLOWED_IMPORTS = frozenset({"math", "fractions", "decimal", "collections", "itertools", "functools",
+    "heapq", "bisect", "string", "re", "statistics", "operator", "typing", "copy", "random"})
 _FORBIDDEN_NAMES = frozenset({
     "open", "eval", "exec", "compile", "__import__", "input", "breakpoint",
     "getattr", "setattr", "delattr", "globals", "locals", "vars", "dir",
@@ -71,6 +69,7 @@ _SAFE_MODS = {
     "bisect": ("bisect","bisect_left","bisect_right","insort","insort_left","insort_right"), "fractions": ("Fraction",), "decimal": ("Decimal",),
     "string": ("ascii_letters","ascii_lowercase","ascii_uppercase","digits","hexdigits","octdigits","punctuation","whitespace"), "statistics": ("fmean","geometric_mean","harmonic_mean","mean","median","median_high","median_low","mode","multimode","pstdev","pvariance","quantiles","stdev","variance"),
     "operator": ("abs","add","and_","eq","floordiv","ge","gt","invert","itemgetter","le","lshift","lt","mod","mul","ne","neg","not_","or_","pos","pow","rshift","sub","truediv","xor"), "re": ("DOTALL","IGNORECASE","MULTILINE","compile","escape","findall","fullmatch","match","search","split","sub"),
+    "typing": ("Any","Callable","Dict","Iterable","List","Optional","Sequence","Set","Tuple","Union"), "copy": ("copy","deepcopy"), "random": ("Random","choice","randint","random","sample","seed","shuffle","uniform"),
 }
 for lim_name, vals in (("RLIMIT_CPU", (2, 2)), ("RLIMIT_FSIZE", (0, 0))):
     lim = getattr(resource, lim_name, None)

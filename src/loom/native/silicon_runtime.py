@@ -180,21 +180,50 @@ class SiliconCoprocessorDeck:
         tag = "FACT_MISS" if sig.needs_escalation else "FACT_HIT"
         return f"{tag}(cone={cone_score:.2f},m_t={m_t:.2f})"
 
-    def probe_trigger(self, probe_txt: str, active_cones: Mapping[str, bool], *, is_user_query: bool = False, stop_strings: tuple[str, ...] = ()) -> tuple[str, str] | None:
-        """Check enabled active Silicon Co-Processors in priority order -> `(kind, inject_text)`."""
-        term = "" if is_user_query else ("\n\n" if "\n\n" in stop_strings else "\n")
-        prefix = "" if is_user_query or probe_txt.endswith((" ", "\n")) else " "
+    def _eval_single_clause(self, clause: str, active_cones: Mapping[str, bool]) -> tuple[str, str] | None:
         for key, fn in (("science", try_eval_science_trigger), ("util", try_eval_util_trigger), ("logic", try_eval_logic_trigger)):
             if active_cones.get(key):
-                res = fn(probe_txt)
+                res = fn(clause)
                 if res is not None:
-                    return key, f"{prefix}{res.value}{term}"
+                    return key, res.value
         if active_cones.get("alu"):
-            trig = try_eval_math_trigger(probe_txt)
+            trig = try_eval_math_trigger(clause)
             if trig is not None:
-                val = trig[1].lstrip() if is_user_query else trig[1]
-                return "alu", (f"{val}{term}" if is_user_query else val)
+                return "alu", trig[1].lstrip()
         return None
+
+    def probe_trigger(self, probe_txt: str, active_cones: Mapping[str, bool], *, is_user_query: bool = False, stop_strings: tuple[str, ...] = ()) -> tuple[str, str] | None:
+        """Check enabled active Silicon Co-Processors (aggregating multi-clause compound user queries)."""
+        import re
+
+        term = "" if is_user_query else ("\n\n" if "\n\n" in stop_strings else "\n")
+        prefix = "" if is_user_query or probe_txt.endswith((" ", "\n")) else " "
+        if is_user_query:
+            clauses = [c.strip() for c in re.split(r"(?:[.?]\s+(?:Also|And)\s+|\.\s+|\s+and\s+(?:count|compute|find|solve|what|how)\s+)", probe_txt, flags=re.IGNORECASE) if c.strip()]
+            if len(clauses) > 1:
+                hits: list[tuple[str, str]] = []
+                for idx, cl in enumerate(clauses):
+                    sub = cl if idx == 0 else re.sub(r"^(?:Also|And)\s+", "", cl, flags=re.IGNORECASE)
+                    if sub and not sub.endswith(("=", "?", ":")):
+                        # Re-attach natural question/equals hint for split clauses like "Logic: (P->Q), P |- Q" or "compute 0xFF + 0x10"
+                        cands = (sub, sub + " =", sub + "?", "How " + sub)
+                    else:
+                        cands = (sub, "How " + sub)
+                    for cand in cands:
+                        h = self._eval_single_clause(cand, active_cones)
+                        if h is not None and all(v != h[1] for _, v in hits):
+                            hits.append(h)
+                            break
+                if len(hits) >= 2:
+                    joined = " | ".join(f"[{k.upper()}] {v}" for k, v in hits)
+                    return "multi", f"{prefix}{joined}{term}"
+        hit = self._eval_single_clause(probe_txt, active_cones)
+        if hit is None:
+            return None
+        ckind, val = hit
+        if ckind == "alu" and not is_user_query:
+            return "alu", f"{prefix}{val}{term}" if probe_txt.rstrip().endswith("=") and term else f"{prefix}{val}"
+        return ckind, f"{prefix}{val}{term}"
 
     def _next_fact_key(self, existing: Mapping[str, Any]) -> str:
         while True:
