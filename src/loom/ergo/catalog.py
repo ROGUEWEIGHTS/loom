@@ -48,12 +48,22 @@ def discover_ergo_cartridges(cart_root: Path) -> list[dict[str, Any]]:
     return found
 
 
-def resolve_ergo_cartridge_path(spec: str, cart_root: Path) -> Path:
-    """Resolve a cartridge name (inside `cart_root`) or explicit filesystem path."""
-    p = Path(spec).expanduser()
-    if p.is_dir() and (p / "manifest.json").exists():
-        return p
-    cand = Path(cart_root) / spec
+def resolve_ergo_cartridge_path(spec: str, cart_root: Path, *, allow_local_paths: bool = True) -> Path:
+    """Resolve a cartridge name inside `cart_root` (or explicit local path when `allow_local_paths=True`)."""
+    raw = str(spec).strip()
+    if not raw:
+        raise ValueError("Empty cartridge specifier")
+    root_res = Path(cart_root).expanduser().resolve()
+    if allow_local_paths:
+        p = Path(raw).expanduser()
+        if p.is_dir() and (p / "manifest.json").exists():
+            return p
+    if Path(raw).name != raw or raw in (".", ".."):
+        raise ValueError(f"Cartridge {spec!r} must be a catalog name inside {cart_root} (local paths disabled)")
+    cand_raw = Path(cart_root) / raw
+    cand = cand_raw.resolve()
+    if not cand.is_relative_to(root_res):
+        raise ValueError(f"Cartridge {spec!r} escapes cartridge root {cart_root}")
     if cand.is_dir() and (cand / "manifest.json").exists():
-        return cand
-    raise FileNotFoundError(f"Cartridge {spec!r} not found as path or under {cart_root}")
+        return cand_raw
+    raise FileNotFoundError(f"Cartridge {spec!r} not found under {cart_root}")

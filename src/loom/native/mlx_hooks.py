@@ -1,9 +1,10 @@
-# Depends on: __future__, typing, numpy, mlx.core, loom.native.{adaptive_halt,router}.
-# Provides: Pure-MLX runtime hooks connecting `LoomVResLoopMLX` to `NativeCartridgeRouter` (`calibrate_router_mlx`, `route_loop0_mlx`) and cached exit-probe / canonical-loop-height adaptive halting (`run_adaptive_core_loop_mlx`) while keeping `router.py` and `adaptive_halt.py` strictly pure-CPU.
+# Depends on: __future__, math, typing, numpy, mlx.core, loom.native.{adaptive_halt,router}.
+# Provides: Pure-MLX runtime hooks connecting `LoomVResLoopMLX` to `NativeCartridgeRouter` (`calibrate_router_mlx`, `route_loop0_mlx`), pass-selective cartridge write scheduling (`parse_cartridge_pass_mask`, `pass_mask_weight`, `apply_cartridge_pass_mlx`), and cached exit-probe / canonical-loop-height adaptive halting (`run_adaptive_core_loop_mlx`) while keeping `router.py` and `adaptive_halt.py` strictly pure-CPU.
 """MLX runtime hooks for native cartridge routing and cached dynamic-loop adaptive halting."""
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 import mlx.core as mx
@@ -54,11 +55,15 @@ def calibrate_router_mlx(
         cart = host._cartridges[name]
         seqs: list[np.ndarray] = []
         for hc in hcs:
+            if hasattr(cart, "reset_request"):
+                cart.reset_request()
             c0, c2 = cart(hc)
             y = (0.5 * (c0 + c2)).astype(mx.float32)
             en = mx.sqrt(mx.sum(y * y, axis=-1) + 1e-12)[0]
             mx.eval(en)
             seqs.append(np.asarray(en, dtype=np.float32))
+        if hasattr(cart, "reset_request"):
+            cart.reset_request()
         router.set_baseline(name, seqs)
     return hcs
 
@@ -80,6 +85,62 @@ def route_loop0_mlx(
     mx.eval(*en_mx.values())
     dec = router.route_from_energies({n: np.asarray(v, dtype=np.float32) for n, v in en_mx.items()})
     return dec, ys
+
+
+def parse_cartridge_pass_mask(mask: Any | None) -> tuple[float, ...] | None:
+    """Parse pass-selective write weights (`None`, bitstring like `'0011'`, CSV, or finite float sequence)."""
+    if mask is None:
+        return None
+    if isinstance(mask, str):
+        s = mask.strip()
+        if not s:
+            return None
+        vals = tuple(float(int(ch)) for ch in s) if set(s) <= {"0", "1"} else tuple(float(tok) for tok in s.split(","))
+    else:
+        vals = tuple(float(v) for v in mask)
+    if any(not math.isfinite(v) for v in vals):
+        raise ValueError(f"Cartridge pass mask weights must be finite, got {vals!r}")
+    return vals if vals else None
+
+
+def pass_mask_weight(mask: tuple[float, ...] | None, pass_idx: int) -> float:
+    """Return write weight for recurrent pass `pass_idx` (`1.0` when `mask` is unset or shorter)."""
+    if mask is None:
+        return 1.0
+    return float(mask[pass_idx]) if pass_idx < len(mask) else 1.0
+
+
+def apply_cartridge_pass_mlx(
+    model: Any,
+    h: mx.array,
+    active_carts: list[tuple[str, Any]],
+    *,
+    use_router: bool,
+    offset: int,
+    pass_idx: int,
+    pass_mask: tuple[float, ...] | None,
+) -> tuple[mx.array, list[tuple[str, Any]]]:
+    """Route on prefill pass 0 when enabled and apply pass+alpha-weighted cartridge writes without mutating weights."""
+    w_pass = pass_mask_weight(pass_mask, pass_idx)
+    alphas: Mapping[str, float] = getattr(model, "_cart_alphas", {})
+    if use_router and offset == 0 and pass_idx == 0 and model._cart_router is not None:
+        dec, ys = route_loop0_mlx(model._cart_router, model.cart_norm(h), model._cartridges)
+        model._routed_names = dec.active_names
+        active_carts = [(n, model._cartridges[n]) for n in dec.active_names if n in model._cartridges]
+        if w_pass != 0.0:
+            for cname in dec.active_names:
+                gain = w_pass * float(alphas.get(cname, 1.0))
+                if gain != 0.0:
+                    h = h + (ys[cname] if gain == 1.0 else (mx.array(gain, dtype=h.dtype) * ys[cname]))
+    elif active_carts and w_pass != 0.0:
+        hc = model.cart_norm(h)
+        for cname, cart in active_carts:
+            gain = w_pass * float(alphas.get(cname, 1.0))
+            if gain == 0.0:
+                continue
+            c0, c2 = cart(hc)
+            h = h + (mx.array(0.5 * gain, dtype=h.dtype) * (c0 + c2))
+    return h, active_carts
 
 
 def _exit_probe_top1_pmax(
@@ -110,6 +171,8 @@ def _exit_probe_top1_pmax(
 def _carry_halted_kv(cache: Any, li_src: int, k_max: int, n_new: int) -> None:
     if cache is None:
         return
+    from loom.native.kv_cache import StepKVCacheMLX
+
     n_core = len(cache.core[0])
     for li_dst in range(li_src + 1, min(k_max, len(cache.core))):
         for ci in range(n_core):
@@ -117,17 +180,21 @@ def _carry_halted_kv(cache: Any, li_src: int, k_max: int, n_new: int) -> None:
             if src_kv is None:
                 continue
             k_new = src_kv[0][:, :, -n_new:, :]
-            v_new = src_kv[1][:, :, -n_new:, :]
+            v_new = None if src_kv[1] is None else src_kv[1][:, :, -n_new:, :]
             extra = src_kv[2:] if len(src_kv) > 2 else ()
+            qh = extra[0] if len(extra) >= 2 else None
+            kh = extra[1] if len(extra) >= 2 else None
+            ks = extra[2] if len(extra) >= 3 else None
             dst_kv = cache.core[li_dst][ci]
-            if dst_kv is None:
+            if isinstance(dst_kv, StepKVCacheMLX) or isinstance(src_kv, StepKVCacheMLX):
+                slot = dst_kv if isinstance(dst_kv, StepKVCacheMLX) else StepKVCacheMLX(step=getattr(cache, "step", 256))
+                slot.update_and_fetch(k_new, v_new, q_hist=qh, k_hist=kh, ks_hist=ks)
+                cache.core[li_dst][ci] = slot
+            elif dst_kv is None:
                 cache.core[li_dst][ci] = (k_new, v_new, *extra)
             else:
-                cache.core[li_dst][ci] = (
-                    mx.concatenate([dst_kv[0], k_new], axis=2),
-                    mx.concatenate([dst_kv[1], v_new], axis=2),
-                    *extra,
-                )
+                v_cat = None if (dst_kv[1] is None or v_new is None) else mx.concatenate([dst_kv[1], v_new], axis=2)
+                cache.core[li_dst][ci] = (mx.concatenate([dst_kv[0], k_new], axis=2), v_cat, *extra)
 
 
 def run_adaptive_core_loop_mlx(
@@ -137,9 +204,10 @@ def run_adaptive_core_loop_mlx(
     v0: mx.array | None,
     offset: int,
     cache: Any,
-    active_carts: list[Any],
+    active_carts: list[tuple[str, Any]],
     use_router: bool,
     cfg: AdaptiveHaltConfig,
+    pass_mask: tuple[float, ...] | None = None,
 ) -> tuple[mx.array, mx.array | None, AdaptiveHaltTrace]:
     """Run LoomVResLoopMLX core with per-token adaptive early halting (canonical, self_confidence, hybrid)."""
     b, t_q, d_model = int(x.shape[0]), int(x.shape[1]), int(x.shape[2])
@@ -162,26 +230,20 @@ def run_adaptive_core_loop_mlx(
     cached_exit: tuple[mx.array, mx.array, list[Any]] | None = None
 
     for li in range(k_max):
-        h = x + model.prelude_mix * (x_pre - x)
+        h = x + model.prelude_mix.astype(x.dtype) * (x_pre - x)
         for ci, layer in enumerate(model.core):
             kv_st = None if cache is None else cache.core[li][ci]
             h, v0, new_kv = layer(h, model._cos, model._sin, offset, v0, kv_st)
             if cache is not None:
                 cache.core[li][ci] = new_kv
-        if use_router and offset == 0 and li == 0:
-            dec, ys = route_loop0_mlx(model._cart_router, model.cart_norm(h), model._cartridges)
-            model._routed_names = dec.active_names
-            active_carts = [model._cartridges[n] for n in dec.active_names if n in model._cartridges]
-            for cname in dec.active_names:
-                h = h + ys[cname]
-        elif active_carts:
-            hc = model.cart_norm(h)
-            for cart in active_carts:
-                c0, c2 = cart(hc)
-                h = h + 0.5 * (c0 + c2)
+        h, active_carts = apply_cartridge_pass_mlx(
+            model, h, active_carts, use_router=use_router, offset=offset, pass_idx=li, pass_mask=pass_mask,
+        )
+        if getattr(model, "mem_b", None) is not None and getattr(model, "_fact_bank", None) is not None and getattr(model, "_cur_x_pre_pool", None) is not None:
+            h = h + model.mem_b(model._cur_x_pre_pool, h, model._fact_bank)
         x_next = (
             model.gate(x, h - x, v0_ref=x_pre)
-            if (getattr(model.cfg, "v13_block_v0", False) or getattr(model.cfg, "use_v14_so2", False))
+            if (getattr(model.cfg, "v13_block_v0", False) or getattr(model.cfg, "use_v14_so2", False) or getattr(model.cfg, "use_v15_asym_rad", False))
             else model.gate(x, h - x)
         )
         rot_mx = getattr(model.gate, "last_token_rot_angle", None)

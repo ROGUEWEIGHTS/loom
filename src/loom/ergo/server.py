@@ -55,7 +55,19 @@ def make_openai_completion_response(
     return resp
 
 
-def serve_ergo_http(engine: Any, *, host: str = "127.0.0.1", port: int = 8088, model_id: str = "loomcore-ergo-1.1t") -> None:
+MAX_REQUEST_BYTES = 1_048_576
+MAX_COMPLETION_TOKENS = 2048
+MAX_PROMPT_CHARS = 32_768
+
+
+def serve_ergo_http(
+    engine: Any,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8088,
+    model_id: str = "loomcore-ergo-1.1t",
+    allow_local_paths: bool = False,
+) -> None:
     """Serve `ErgoEngine` over an OpenAI-compatible HTTP API with serialized Metal GPU locking."""
     lock = threading.Lock()
 
@@ -71,10 +83,23 @@ def serve_ergo_http(engine: Any, *, host: str = "127.0.0.1", port: int = 8088, m
             self.end_headers()
             self.wfile.write(body)
 
-        def _read_json(self) -> dict[str, Any]:
-            n = int(self.headers.get("Content-Length", "0"))
+        def _read_json(self) -> tuple[int, dict[str, Any] | str]:
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return 400, "Invalid Content-Length header"
+            if n < 0:
+                return 400, "Negative Content-Length header"
+            if n > MAX_REQUEST_BYTES:
+                return 413, f"Request body exceeds {MAX_REQUEST_BYTES} bytes"
             raw = self.rfile.read(n) if n > 0 else b"{}"
-            return json.loads(raw.decode("utf-8"))
+            try:
+                obj = json.loads(raw.decode("utf-8"))
+            except Exception as exc:
+                return 400, f"Invalid JSON: {exc}"
+            if not isinstance(obj, dict):
+                return 400, "JSON body must be an object"
+            return 200, obj
 
         def do_GET(self) -> None:
             if self.path == "/health":
@@ -89,18 +114,21 @@ def serve_ergo_http(engine: Any, *, host: str = "127.0.0.1", port: int = 8088, m
             self._send_json(404, {"error": f"Unknown route: {self.path}"})
 
         def do_POST(self) -> None:
-            try:
-                req = self._read_json()
-            except Exception as exc:
-                self._send_json(400, {"error": f"Invalid JSON: {exc}"})
+            st, req_or_err = self._read_json()
+            if st != 200 or not isinstance(req_or_err, dict):
+                self._send_json(st, {"error": str(req_or_err)})
                 return
+            req = req_or_err
 
             if self.path == "/v1/ergo/mount":
                 specs = req.get("carts") or ([req["cart"]] if "cart" in req else [])
+                if not isinstance(specs, list) or not all(isinstance(s, str) for s in specs):
+                    self._send_json(400, {"error": "'carts' must be a list of strings"})
+                    return
                 replace = bool(req.get("replace", False))
                 with lock:
                     try:
-                        info = engine.mount(specs, replace=replace)
+                        info = engine.mount(specs, replace=replace, allow_local_paths=allow_local_paths)
                         self._send_json(200, info)
                     except Exception as exc:
                         self._send_json(400, {"error": str(exc)})
@@ -114,8 +142,18 @@ def serve_ergo_http(engine: Any, *, host: str = "127.0.0.1", port: int = 8088, m
             if self.path == "/v1/chat/completions":
                 msgs = req.get("messages") or []
                 prompt = format_ergo_chat_prompt(msgs) if msgs else str(req.get("prompt", ""))
-                max_new = int(req.get("max_tokens", 256))
-                temp = float(req.get("temperature", 0.0))
+                if len(prompt) > MAX_PROMPT_CHARS:
+                    self._send_json(413, {"error": f"Prompt exceeds {MAX_PROMPT_CHARS} chars"})
+                    return
+                try:
+                    max_new = max(1, min(MAX_COMPLETION_TOKENS, int(req.get("max_tokens", 256))))
+                    temp = float(req.get("temperature", 0.0))
+                except (TypeError, ValueError) as exc:
+                    self._send_json(400, {"error": f"Invalid generation parameter: {exc}"})
+                    return
+                if not (0.0 <= temp <= 2.0):
+                    self._send_json(400, {"error": "temperature must be in [0.0, 2.0]"})
+                    return
                 use_alu = req.get("enable_alu", None)
                 with lock:
                     res = engine.generate(prompt, max_new=max_new, temperature=temp, enable_alu=use_alu)

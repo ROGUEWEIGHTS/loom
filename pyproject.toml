@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rogueweights-loom"
-version = "0.8.0"
-description = "Zero-data 3D MoE weight-geometry cartography, Wavefront v2 BF16 extraction, standalone LoomCore OS, Triple-Gauge LoopRes/MTP drivers, custom looped Loom-Core-350M-v1.4 runtime, and hot-swappable Knowledge Cartridges."
+version = "0.9.0"
+description = "Universal Behavioral Knowledge Compiler, 126x-158x Composite-Tucker shrinkwrapped cartridges, arbitrary-M open-set routing, Loom-Core v1.1-v1.5 (Memory B + Vision Sensory Cartridge), 3.78x MLX KV cache, and MoE co-processor."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 authors = [{ name = "RogueWeights", email = "ROGUEWEIGHTS@tutamail.com" }]
@@ -35,6 +35,9 @@ mlx = [
     "transformers>=4.53",
     "tokenizers>=0.19",
     "tiktoken>=0.7",
+]
+compress = [
+    "rogueweights-scry>=0.8.0",
 ]
 dev = [
     "pytest>=8.0",

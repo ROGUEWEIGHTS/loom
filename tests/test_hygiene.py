@@ -71,7 +71,9 @@ class TestPublicRepoHygiene(unittest.TestCase):
         mlx_toplevel_allowed = {
             "drivers/loopres.py", "drivers/mtp.py", "drivers/speculative.py",
             "ergo/backbone.py", "ergo/cartridge.py", "ergo/graft.py",
-            "native/blocks.py", "native/mlx_hooks.py", "native/vresloop.py",
+            "native/blocks.py", "native/kv_cache.py", "native/loader.py", "native/mlx_hooks.py",
+            "native/open_set_router.py", "native/open_set_stages.py", "native/tucker_cartridge.py",
+            "native/v15_blocks.py", "native/vresloop.py",
             "pack/quantize.py", "pack/shard_stream.py", "pack/streamer_io.py",
             "runtime/compiler.py", "runtime/console.py", "runtime/dory2_layers.py",
             "runtime/dory2_model.py", "runtime/engine.py", "runtime/qwen4_backbone.py",
@@ -79,9 +81,10 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "scry_moe/atlas.py", "scry_moe/manifold.py",
         }
         mlx_lazy_allowed = {
+            "compiler/compile.py", "compiler/harvest.py",
             "drivers/runner.py",
             "ergo/engine.py",
-            "native/cli.py",
+            "native/cli.py", "native/commands.py", "native/memory_b.py", "native/server.py", "native/stream.py",
             "runtime/auto_pager.py", "runtime/cli_generate.py", "runtime/coprocessor.py",
             "runtime/dark_layer_rescue.py", "runtime/deepseek_v41_engine.py",
             "runtime/demo_backend_397b.py", "runtime/demo_backends.py",

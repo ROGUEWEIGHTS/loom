@@ -1,0 +1,346 @@
+# Depends on: __future__, ast, dataclasses, re, secrets, subprocess, sys, tempfile, time, typing.
+# Provides: Zero-dependency AST-guarded isolated Python execution sandbox & Self-Healing Code Reflex Loop (`SandboxResult`, `CodeReflexTrace`, `audit_python_ast`, `extract_python_code`, `run_python_sandbox`, `build_traceback_repair_prompt`, `run_self_healing_code_loop`) for Loom-Core v1.5.
+"""AST-guarded isolated Python execution sandbox and self-healing traceback reflex loop."""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass, field
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Callable, Sequence
+
+_ALLOWED_IMPORTS = frozenset({
+    "math", "fractions", "decimal", "collections", "itertools", "functools",
+    "heapq", "bisect", "string", "re", "statistics", "operator",
+})
+_FORBIDDEN_NAMES = frozenset({
+    "open", "eval", "exec", "compile", "__import__", "input", "breakpoint",
+    "getattr", "setattr", "delattr", "globals", "locals", "vars", "dir",
+    "memoryview", "object", "type", "super", "exit", "quit", "help",
+})
+_CHILD_RUNNER = """
+import builtins, io, resource, sys, types
+_SAFE_MODS = {
+    "math": ("acos","acosh","asin","asinh","atan","atan2","atanh","cbrt","ceil","comb","copysign","cos","cosh","degrees","dist","e","erf","erfc","exp","exp2","expm1","fabs","factorial","floor","fmod","frexp","fsum","gamma","gcd","hypot","inf","isclose","isfinite","isinf","isnan","isqrt","lcm","ldexp","lgamma","log","log10","log1p","log2","modf","nan","perm","pi","pow","prod","radians","remainder","sin","sinh","sqrt","tan","tanh","tau","trunc"),
+    "collections": ("Counter","OrderedDict","defaultdict","deque","namedtuple"),
+    "itertools": ("accumulate","batched","chain","combinations","combinations_with_replacement","compress","count","cycle","dropwhile","filterfalse","groupby","islice","pairwise","permutations","product","repeat","starmap","takewhile","zip_longest"),
+    "functools": ("cmp_to_key","lru_cache","partial","reduce"),
+    "heapq": ("heapify","heappop","heappush","heappushpop","heapreplace","merge","nlargest","nsmallest"),
+    "bisect": ("bisect","bisect_left","bisect_right","insort","insort_left","insort_right"),
+    "fractions": ("Fraction",),
+    "decimal": ("Decimal",),
+    "string": ("ascii_letters","ascii_lowercase","ascii_uppercase","digits","hexdigits","octdigits","punctuation","whitespace"),
+    "statistics": ("fmean","geometric_mean","harmonic_mean","mean","median","median_high","median_low","mode","multimode","pstdev","pvariance","quantiles","stdev","variance"),
+    "operator": ("abs","add","and_","eq","floordiv","ge","gt","invert","itemgetter","le","lshift","lt","mod","mul","ne","neg","not_","or_","pos","pow","rshift","sub","truediv","xor"),
+    "re": ("DOTALL","IGNORECASE","MULTILINE","compile","escape","findall","fullmatch","match","search","split","sub"),
+}
+for lim_name, vals in (("RLIMIT_CPU", (2, 2)), ("RLIMIT_FSIZE", (0, 0)), ("RLIMIT_AS", (268435456, 268435456))):
+    try:
+        lim = getattr(resource, lim_name, None)
+        if lim is not None: resource.setrlimit(lim, vals)
+    except Exception:
+        pass
+sys.setrecursionlimit(500)
+_real_imp = builtins.__import__
+_mod_cache = {}
+def _safe_imp(name, globals=None, locals=None, fromlist=(), level=0):
+    if level != 0 or name not in _SAFE_MODS:
+        raise ImportError(f"forbidden import: {name}")
+    if name not in _mod_cache:
+        raw = _real_imp(name, None, None, (), 0)
+        _mod_cache[name] = types.SimpleNamespace(**{k: getattr(raw, k) for k in _SAFE_MODS[name] if hasattr(raw, k)})
+    mod = _mod_cache[name]
+    if fromlist:
+        for attr in fromlist:
+            if attr == "*" or attr.startswith("_") or not hasattr(mod, attr):
+                raise ImportError(f"forbidden symbol: {name}.{attr}")
+    return mod
+_SAFE_NAMES = (
+    "abs","all","any","ascii","bin","bool","bytearray","bytes","callable","chr","complex",
+    "dict","divmod","enumerate","filter","float","format","frozenset","hash","hex","int",
+    "isinstance","issubclass","iter","len","list","map","max","min","next","oct","ord","pow",
+    "print","range","repr","reversed","round","set","slice","sorted","str","sum","tuple","zip",
+    "Exception","ValueError","TypeError","KeyError","IndexError","ZeroDivisionError",
+    "AssertionError","RuntimeError","StopIteration","OverflowError",
+)
+_safe_b = {k: getattr(builtins, k) for k in _SAFE_NAMES if hasattr(builtins, k)}
+_safe_b["__import__"] = _safe_imp
+_sentinel = sys.argv[1]
+_code = sys.stdin.read(24576)
+_buf = io.StringIO()
+class _CapIO:
+    def write(self, s):
+        if _buf.tell() < 4096: _buf.write(str(s)[: max(0, 4096 - _buf.tell())])
+        return len(str(s))
+    def flush(self): pass
+_orig_out = sys.stdout
+sys.stdout = _CapIO()
+try:
+    _ns = {"__builtins__": _safe_b, "__name__": "__sandbox__"}
+    exec(compile(_code, "<sandbox>", "exec"), _ns, _ns)
+finally:
+    sys.stdout = _orig_out
+_orig_out.write(_buf.getvalue()[:4096] + "\\n" + _sentinel + "\\n")
+"""
+
+
+@dataclass(frozen=True)
+class SandboxResult:
+    """Outcome of executing candidate Python code + assertions in an isolated child process."""
+
+    passed: bool
+    code: str
+    error_type: str | None = None
+    error_msg: str | None = None
+    stdout: str = ""
+    elapsed_ms: float = 0.0
+    blocked_security: bool = False
+
+
+@dataclass(frozen=True)
+class CodeReflexTrace:
+    """Full self-healing reflex trace across loop depths, traceback repairs, and sampling."""
+
+    fn_name: str
+    passed: bool
+    best_code: str
+    best_result: SandboxResult
+    solved_at_stage: str = "unsolved"
+    attempts: int = 0
+    total_ms: float = 0.0
+    stage_log: tuple[dict[str, str], ...] = field(default_factory=tuple)
+
+
+def audit_python_ast(code: str) -> tuple[bool, str]:
+    """Static AST security gate blocking dangerous imports, builtins, and dunder escapes."""
+    if len(code) > 12_000:
+        return False, "SecurityError: code exceeds 12KB limit"
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        # Allow SyntaxError to proceed as a normal syntax failure (not a security block)
+        return True, f"syntax_only:{exc.msg}"
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root not in _ALLOWED_IMPORTS:
+                    return False, f"SecurityError: forbidden import '{root}'"
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".")[0]
+            if node.level or root not in _ALLOWED_IMPORTS:
+                return False, f"SecurityError: forbidden import '{root}'"
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("_"):
+                return False, f"SecurityError: forbidden private/dunder attribute '{node.attr}'"
+        elif isinstance(node, ast.Name):
+            if node.id in _FORBIDDEN_NAMES:
+                return False, f"SecurityError: forbidden builtin '{node.id}'"
+            if node.id.startswith("__") and node.id.endswith("__") and node.id not in ("__name__",):
+                return False, f"SecurityError: forbidden dunder name '{node.id}'"
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            if isinstance(node.right, ast.Constant) and isinstance(node.right.value, int) and abs(node.right.value) > 1000:
+                return False, "SecurityError: excessive exponentiation"
+    return True, "ok"
+
+
+def extract_python_code(raw: str, fn_name: str | None = None) -> str:
+    """Extract a clean Python function/snippet from fenced or raw model generation."""
+    s = raw.strip()
+    if "```" in s:
+        m = re.search(r"```(?:python|py)?\s*\n?(.*?)```", s, re.DOTALL | re.IGNORECASE)
+        if m:
+            s = m.group(1).strip()
+    # Cut trailing chat turns
+    for marker in ("\nUser:", "\nAssistant:", "\n# Test", "\nassert ", "\nprint("):
+        if marker in s:
+            s = s.split(marker, 1)[0]
+    lines = s.splitlines()
+    if fn_name:
+        def_idx = next((i for i, ln in enumerate(lines) if re.match(rf"^\s*def\s+{re.escape(fn_name)}\s*\(", ln)), None)
+        if def_idx is not None:
+            # Keep any leading safe imports right before `def`
+            imp_lines = [ln for ln in lines[:def_idx] if re.match(r"^\s*(?:import |from )", ln)]
+            body: list[str] = [lines[def_idx].lstrip()]
+            for ln in lines[def_idx + 1 :]:
+                if ln.strip() == "":
+                    body.append("")
+                elif ln.startswith((" ", "\t")):
+                    body.append(ln)
+                elif ln.startswith(("def ", "class ")):
+                    # Allow helper defs if they are valid Python, stop on prose
+                    body.append(ln)
+                else:
+                    break
+            return "\n".join(imp_lines + body).strip()
+    return s.strip()
+
+
+def run_python_sandbox(
+    code: str,
+    test_assertions: Sequence[str] = (),
+    *,
+    timeout_s: float = 1.5,
+) -> SandboxResult:
+    """Run candidate Python code + assertions inside an isolated child process with AST & CPU guards."""
+    t0 = time.perf_counter()
+    clean = code.strip()
+    if not clean:
+        return SandboxResult(False, clean, "EmptyCodeError", "no Python code generated", elapsed_ms=0.0)
+
+    ok_ast, reason = audit_python_ast(clean)
+    if not ok_ast:
+        return SandboxResult(
+            False, clean, "SecurityError", reason,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True,
+        )
+
+    # Check syntax locally first for crisp line-level SyntaxError reporting
+    try:
+        ast.parse(clean)
+    except SyntaxError as exc:
+        return SandboxResult(
+            False, clean, "SyntaxError", f"line {exc.lineno}: {exc.msg}",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )
+
+    assert_src = "\n".join(test_assertions)
+    if assert_src.strip():
+        ok_test, reason_t = audit_python_ast(assert_src)
+        if not ok_test:
+            return SandboxResult(
+                False, clean, "SecurityError", f"assertion {reason_t}",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2), blocked_security=True,
+            )
+
+    full_script = clean + "\n\n" + assert_src + "\n"
+    sentinel = f"__LOOM_SANDBOX_OK_{secrets.token_hex(8)}__"
+    try:
+        with tempfile.TemporaryDirectory(prefix="loom_sb_") as empty_dir:
+            proc = subprocess.run(
+                [sys.executable, "-I", "-c", _CHILD_RUNNER, sentinel],
+                input=full_script,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                env={},
+                cwd=empty_dir,
+            )
+    except subprocess.TimeoutExpired:
+        return SandboxResult(
+            False, clean, "TimeoutError", f"execution exceeded {timeout_s:.1f}s timeout",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )
+
+    dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    raw_out = proc.stdout or ""
+    if proc.returncode == 0 and sentinel in raw_out:
+        user_out = raw_out.split(sentinel, 1)[0].strip()[:400]
+        return SandboxResult(True, clean, stdout=user_out, elapsed_ms=dt_ms)
+    if proc.returncode == 0:
+        return SandboxResult(False, clean, "EarlyExitError", "sandbox exited before assertions completed", elapsed_ms=dt_ms)
+
+    err_lines = [ln.strip() for ln in (proc.stderr or "")[:4096].strip().splitlines() if ln.strip()]
+    last_line = err_lines[-1] if err_lines else "RuntimeError: non-zero exit"
+    err_type = last_line.split(":", 1)[0].strip() if ":" in last_line else last_line
+    # Include the failing assertion line if present
+    failing_ctx = next((ln for ln in reversed(err_lines[:-1]) if "assert " in ln or "line " in ln), "")
+    msg = f"{last_line} ({failing_ctx})" if failing_ctx else last_line
+    return SandboxResult(False, clean, err_type, msg[:240], stdout=proc.stdout.strip()[:200], elapsed_ms=dt_ms)
+
+
+def build_traceback_repair_prompt(
+    task_prompt: str,
+    failed_code: str,
+    result: SandboxResult,
+    fn_name: str,
+) -> str:
+    """Build a compact, concrete traceback-repair prompt for Loom-Core v1.5."""
+    err_summary = f"{result.error_type}: {result.error_msg}" if result.error_msg else (result.error_type or "Error")
+    return (
+        f"{task_prompt}\n"
+        f"Previous buggy attempt:\n```python\n{failed_code}\n```\n"
+        f"Python sandbox error: {err_summary}\n"
+        f"Write the corrected Python function `{fn_name}`:\n```python\n"
+    )
+
+
+def _rank_failure(res: SandboxResult) -> int:
+    """Prefer runtime/assertion failures over empty/syntax failures as repair seeds."""
+    if res.passed:
+        return 100
+    if res.blocked_security or res.error_type == "EmptyCodeError":
+        return 0
+    if res.error_type == "SyntaxError":
+        return 1
+    if res.error_type == "TimeoutError":
+        return 2
+    if res.error_type == "AssertionError":
+        return 4
+    return 3
+
+
+def run_self_healing_code_loop(
+    task_prompt: str,
+    fn_name: str,
+    visible_tests: Sequence[str],
+    generate_fn: Callable[[str, int, float], str],
+    *,
+    loop_depths: Sequence[int] = (4, 2, 6, 8),
+    n_repair_rounds: int = 2,
+    n_temp_samples: int = 6,
+    sample_temp: float = 0.55,
+) -> CodeReflexTrace:
+    """Closed-loop multi-depth + traceback-repair + sandbox-verified sampling reflex."""
+    t0 = time.perf_counter()
+    attempts = 0
+    stage_log: list[dict[str, str]] = []
+    seen_codes: set[str] = set()
+    best_res = SandboxResult(False, "", "EmptyCodeError", "no attempt")
+
+    def _try(stage: str, prompt: str, k: int, temp: float) -> SandboxResult:
+        nonlocal attempts, best_res
+        attempts += 1
+        raw = generate_fn(prompt, k, temp)
+        code = extract_python_code(raw, fn_name=fn_name)
+        if code in seen_codes and best_res.code:
+            res = SandboxResult(False, code, "DuplicateCandidate", "already tested")
+        else:
+            seen_codes.add(code)
+            res = run_python_sandbox(code, visible_tests)
+        stage_log.append({"stage": stage, "k": str(k), "temp": str(temp), "ok": str(res.passed), "err": f"{res.error_type or 'OK'}: {(res.error_msg or '')[:80]}"})
+        if _rank_failure(res) > _rank_failure(best_res) or (res.passed and not best_res.passed):
+            best_res = res
+        return res
+
+    # Stage 0 & 1: Deterministic multi-loop-depth sweep (k=4 first, then k=2, 6, 8)
+    for idx, k in enumerate(loop_depths):
+        st = "greedy_k4" if (idx == 0 and k == 4) else f"loop_depth_k{k}"
+        r = _try(st, task_prompt, k, 0.0)
+        if r.passed:
+            return CodeReflexTrace(fn_name, True, r.code, r, st, attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
+
+    # Stage 2: Traceback-driven self-repair loop on best failing candidate
+    for rep_i in range(n_repair_rounds):
+        if not best_res.code or best_res.blocked_security:
+            break
+        rep_prompt = build_traceback_repair_prompt(task_prompt, best_res.code, best_res, fn_name)
+        r = _try(f"traceback_repair_{rep_i+1}", rep_prompt, 4, 0.0 if rep_i == 0 else 0.35)
+        if r.passed:
+            return CodeReflexTrace(fn_name, True, r.code, r, f"traceback_repair_{rep_i+1}", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
+
+    # Stage 3: Fast sandbox-verified temperature sampling (early-stops on first verified PASS)
+    for s_i in range(n_temp_samples):
+        k_s = 4 if (s_i % 2 == 0) else 6
+        t_s = sample_temp if s_i < 3 else min(0.75, sample_temp + 0.15)
+        r = _try(f"sandbox_sample_{s_i+1}", task_prompt, k_s, t_s)
+        if r.passed:
+            return CodeReflexTrace(fn_name, True, r.code, r, "sandbox_verified_sample", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))
+
+    return CodeReflexTrace(fn_name, False, best_res.code, best_res, "unsolved", attempts, round((time.perf_counter() - t0) * 1000.0, 1), tuple(stage_log))

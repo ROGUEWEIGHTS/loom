@@ -166,21 +166,14 @@ class KnowledgeCartridgeMLX(nn.Module):
         self.write_s0_s2 = mx.array([0.8, 0.8], dtype=mx.float32)
 
     def __call__(self, h: mx.array) -> tuple[mx.array, mx.array]:
-        hx = h.astype(self.gate_proj.weight.dtype)
-        g = mx.sigmoid(self.router(hx))
+        w_dt = mx.float16 if isinstance(self.gate_proj, nn.QuantizedLinear) else self.gate_proj.weight.dtype
+        hx = h.astype(w_dt)
+        g = mx.sigmoid(self.router(hx).astype(mx.float32)).astype(w_dt)
         y = (g * self.down_proj(nn.silu(self.gate_proj(hx)) * self.up_proj(hx))).astype(h.dtype)
         return self.write_s0_s2[0].astype(h.dtype) * y, self.write_s0_s2[1].astype(h.dtype) * y
 
 
-class VResLoopKVCacheMLX:
-    """Incremental KV cache supporting live k-loop streaming across prelude, k core loops, and exit."""
-
-    def __init__(self, n_core: int, k_loops: int):
-        self.offset = 0
-        self.k_loops = k_loops
-        self.prelude: list[tuple[Any, ...] | None] = [None, None]
-        self.core: list[list[tuple[Any, ...] | None]] = [[None] * n_core for _ in range(k_loops)]
-        self.exit_layers: list[tuple[Any, ...] | None] = [None, None]
+from loom.native.kv_cache import HybridRingSlotMLX, StepKVCacheMLX, VResLoopKVCacheMLX, sdpa_exact_mlx
 
 
 def apply_block_v0_householder_mlx(

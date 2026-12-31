@@ -6,7 +6,7 @@ Loom separates a large Mixture-of-Experts model into its tiny **Reasoning OS (`2
 
 > **Pointing an AI agent at this repo?** Have it read **[llms.txt](llms.txt)** for a concise capability brief, differentiation vs. RAG/LoRA, and copy-paste CLI recipes.
 
-[![Release](https://img.shields.io/badge/Release-v0.8.0-10b981.svg)](pyproject.toml)
+[![Release](https://img.shields.io/badge/Release-v0.9.0-10b981.svg)](pyproject.toml)
 [![CI](https://github.com/rogueweights/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/rogueweights/loom/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
@@ -22,6 +22,7 @@ Loom separates a large Mixture-of-Experts model into its tiny **Reasoning OS (`2
 
 | Breakthrough | What Actually Happened | Skeptic Controls |
 |---|---|---|
+| **Shrinkwrap 3-Donor Carts (`112 KB` Skills & `1.53 MB` 16-Dom Atlas, `0 B` Donor RAM)** | Behavioral Knowledge Compiler (`loom.compiler`) transfers reversible-byte IR across 3 unrelated tokenizers (`Qwen3.5-397B 248K` + `Ergo-1.1T 262K` + `Nemotron-Cascade-3 131K`) onto frozen `319 MB` `Loom-Core-350M-v1.4` (`0.0` drift), shrinkwrapping **`126.3×` (`14.16 MB → 112.1 KB`, `9/9` & `12/12` sealed EM parity)** and **`141–158×` (`699.5 KiB` 8-dom / `1.53 MB` 16-dom Atlas)** with **`0.27 ms` warm Stage-1 routing at `M=1,000`** (`26–27/29` 8-dom oracle EM, `33/57` 16-dom) & **`+0.0000%` causal suffix WT2 PPL**. | Exact `0 B` donor RAM, `0.0` chassis drift, `24/24` NULL on disjoint WT2 (`+0.0000%`), `126/126` live↔offline parity; auto-broad routing kept opt-in; `8 MB` gradient-free Vision Sensory Cartridge (`36/48 = 75%` unseen Color×Shape vs `1/48 = 2.1%` shuffled; `0%` unseen OCR). |
 | **397B Frontier Knowledge on a Mac (`0 GB` full download)** | Streamed `5.52 GB` OS (`2.5%` of `224 GB` `Qwen3.5-397B`) + Hodge-inspired graph-flow Base-Glue + 3 `wavefront_v2` STEM carts (`3.6 GB` each @ `55–61 MB/s`). Cut 397B Prose PPL **`-21.2%`** (`zero_masked`) / **`-19.8%`** (`sym015`) — **`-27.2%`** combined — collapsed `N=36` native NLL **`4.7×` (`6.34 → 1.36`)**, jumped native `tok0` **`0/36 → 19/36`** (`10/12` Pharma), and lifted zero-key `Qwen3.5-4B + 397B` **`10/36 → 18/36` `tok0`** (`21/36` string). | Disjoint random ctrl: **`0/36`** native (`NLL 7.57`), **`10/36`** Co-Proc (`+0.0 pp`). Exact McNemar: **`19:0` (`p = 3.8×10⁻⁶`)** native, **`8:0` (`p = 0.0078`)** Co-Proc. |
 | **Full-BF16 Wavefront `v2` Matches 100% Oracle & Beats Full-35B Probing** | On brand-new `welsh_vocab`, hit **`17/20` (`85%`)** — matching the exact `100%` dynamic `os.pread` ceiling (`16–17/20`; neutral PPL `41.56 → 47.58`). Frozen zero-tuning on Paper #2 `N=80` (Swahili + Finnish), hit **`45/80` (`56.2%`)**, beating even full-35B `prompt_rms` (`38/80`) with zero 35B loads. | Disjoint BF16 ctrl: **`21/80`** (`= Host 21/80`, `+0.0 pp`). Exact McNemar: **`24:0` (`p = 1.2×10⁻⁷`)** — zero task regressions! |
 | **Live Auto-Paging + Lossless Compression** | Across 9 full-BF16 `wavefront_v2` carts, L1 positive-cone isotypical routing + `Neural-Sha` gating hit **`17/18` (`94.4%`)** live auto-routing (`8/8` STEM answers) while BF16 Isogeny Bridge deltas saved **`60.4%` (`12.65 GB`)** losslessly. | Zero manual mounts; `Neural-Sha` separates wrong mounts **`8/8` (`p = 0.0078` two-sided / `0.0039` one-sided)**; preserves public `ARC-Challenge` (`89/100`) & `GSM8K` (`WikiText-2` `18.41 → 19.67`). |
@@ -120,18 +121,17 @@ loom remote-pack-cart mlx-community/Qwen3.5-397B-A17B-4bit \
   --manifest pharma_397b.json --out-dir pharma_397b.loomcart
 ```
 
-### Mode D — Pull & Run Our Custom Looped `Loom-Core-350M-v1.4` (`SO(2)` Core) + 5 Folded Cartridges
+### Mode D — Pull & Run Our Custom Looped `Loom-Core-350M-v1.5` (`AsymRad + Memory B`) + Shrinkwrap Cartridges
 ```bash
-# Pull & launch interactive chat (auto-pins chat_instruct + auto-routes 4 domain cartridges; 319 MB GeoQ4 @ 165-264 tok/s)
-loom pull --model Loom-Core-350M-v1.4
-loom native console --mount-all --chat --adaptive-halt --geoq4
+# Zero-flag streaming chat (auto-pulls 325 MB GeoQ4 Loom-Core-350M-v1.5 + auto-pins chat_instruct; 156-261 tok/s)
+loom native chat
 
-# Tune cartridge gain continuously for high-diversity Pareto chat (Paper #4, 0.0=base .. 0.50=Pareto .. 1.0=full)
-loom native generate --pull --mount-all --chat --cart-alpha 0.5 --adaptive-halt --json \
-  --prompt "Write a PyTorch RMSNorm module."
+# Or pull full FP32 + GeoQ4 + cartridges explicitly & run OpenAI-compatible HTTP server
+loom pull --model Loom-Core-350M-v1.5
+loom native serve --geoq4 --port 8790
 
-# Verify bundle SHA-256 & inspect multi-cartridge stackability (v1.3, v1.2, and 150M-v1 also supported via --model)
-loom native inspect Loom-Core-350M-v1.4 --verify
+# Verify bundle SHA-256 & inspect multi-cartridge stackability (v1.4, v1.3, v1.2, 150M-v1 also supported via --model)
+loom native inspect Loom-Core-350M-v1.5 --verify
 loom compat --stack /path/to/cart_a.loomcart /path/to/cart_b.loomcart
 ```
 

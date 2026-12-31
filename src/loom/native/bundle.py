@@ -1,5 +1,5 @@
 # Depends on: __future__, hashlib, json, pathlib, typing.
-# Provides: Pure-CPU manifest schema, SHA-256 verification, cartridge discovery, and asset resolution for custom looped `LoomVResLoop` v1.1–v1.4 release bundles (`Loom-Core-350M-v1.4`, `v1.3`, `v1.2`, `150M-v1`).
+# Provides: Pure-CPU manifest schema, SHA-256 verification, cartridge discovery, and asset resolution for custom looped `LoomVResLoop` v1.1–v1.5 release bundles (`Loom-Core-350M-v1.5`, `v1.4`, `v1.3`, `v1.2`, `150M-v1`).
 """Pure-CPU bundle manifest, SHA-256 verification, and asset discovery for Loom native models."""
 
 from __future__ import annotations
@@ -10,15 +10,18 @@ from pathlib import Path
 from typing import Any
 
 NATIVE_SCHEMA_VERSION = "1.0"
-DEFAULT_HF_NATIVE_REPO = "RogueWeights/Loom-Core-350M-v1.4"
+DEFAULT_HF_NATIVE_REPO = "RogueWeights/Loom-Core-350M-v1.5"
+_PACKED_CARTRIDGE_KINDS = frozenset({"dense_fp32", "dense_balsort", "tucker_swiglu", "tucker_1leg", "shared_read_atlas"})
 
 NATIVE_MODEL_ALIASES: dict[str, tuple[str, str]] = {
+    "loom-core-350m-v1.5": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
+    "v1.5": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
+    "loom-core-350m": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
+    "flagship-350m": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
+    "flagship_350m": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
+    "350m": ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"),
     "loom-core-350m-v1.4": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
     "v1.4": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
-    "loom-core-350m": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
-    "flagship-350m": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
-    "flagship_350m": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
-    "350m": ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"),
     "loom-core-350m-v1.3": ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"),
     "v1.3": ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"),
     "loom-core-350m-v1.2": ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"),
@@ -54,14 +57,14 @@ def default_native_model_dir(model_ref: str, *, loom_dir: Path | None = None, hf
 
 
 def pull_native_model(
-    model_ref: str = "Loom-Core-350M-v1.4",
+    model_ref: str = "Loom-Core-350M-v1.5",
     *,
     loom_dir: Path | None = None,
     hf_org: str = "RogueWeights",
     geoq4_only: bool = False,
     verify_sha: bool = True,
 ) -> Path:
-    """Download a `loom_native` model bundle (e.g. `Loom-Core-350M-v1.4`) from HF Hub and verify SHA-256."""
+    """Download a `loom_native` model bundle (e.g. `Loom-Core-350M-v1.5`) from HF Hub and verify SHA-256."""
     from huggingface_hub import snapshot_download
 
     _, repo_id = resolve_native_model_spec(model_ref, hf_org=hf_org)
@@ -90,13 +93,25 @@ def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
 
 
 def discover_native_cartridges(cart_dir: Path | None) -> dict[str, Path]:
-    """Discover zero-FLOP folded native cartridges (`cart_<name>_folded.safetensors`) in a directory."""
+    """Discover folded (`cart_*_folded.safetensors`) and packed (sidecar `.json`) native cartridges."""
     if cart_dir is None or not cart_dir.is_dir():
         return {}
     out: dict[str, Path] = {}
     for p in sorted(cart_dir.glob("cart_*_folded.safetensors")):
         name = p.stem.removeprefix("cart_").removesuffix("_folded")
         out[name] = p
+    for p in sorted(cart_dir.glob("*.safetensors")):
+        meta_p = p.with_suffix(".json")
+        if not meta_p.is_file():
+            continue
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or str(meta.get("kind", "")) not in _PACKED_CARTRIDGE_KINDS:
+            continue
+        name = p.stem.removeprefix("cart_").removesuffix("_folded")
+        out.setdefault(name, p)
     return out
 
 

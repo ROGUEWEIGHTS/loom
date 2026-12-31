@@ -92,27 +92,28 @@ class ErgoEngine:
         import mlx.core as mx
         return round(mx.get_active_memory() / 1e9, 2)
 
-    def mount(self, specs: Sequence[str], *, replace: bool = False) -> dict[str, Any]:
-        """Hot-mount one or more cartridges (heterogeneous MXFP4 + Bal+Sort Q2/Q3/Q4 supported)."""
+    def mount(self, specs: Sequence[str], *, replace: bool = False, allow_local_paths: bool = True) -> dict[str, Any]:
+        """Hot-mount one or more cartridges atomically (preserves previous stack on load failure)."""
         import mlx.core as mx
         from loom.ergo.cartridge import ErgoCartridgeStack, ErgoMXFP4Cartridge
 
         new_specs = list(specs) if replace else (list(self.mounted_specs) + list(specs))
-        paths = [resolve_ergo_cartridge_path(s, self.cart_root) for s in new_specs]
-        self.cart = None
+        paths = [resolve_ergo_cartridge_path(s, self.cart_root, allow_local_paths=allow_local_paths) for s in new_specs]
+        if not paths:
+            self.cart = None
+            self.mounted_specs = []
+            gc.collect()
+            mx.clear_cache()
+            return {"mounted": [], "unique_experts": 0, "deduped": 0, "active_gb": self.active_ram_gb()}
+        loaded = [ErgoMXFP4Cartridge(p) for p in paths]
+        new_cart: Any = loaded[0] if len(loaded) == 1 else ErgoCartridgeStack(loaded)
+        self.cart = new_cart
+        self.mounted_specs = new_specs
         gc.collect()
         mx.clear_cache()
-        loaded = [ErgoMXFP4Cartridge(p) for p in paths]
-        self.mounted_specs = new_specs
-        if not loaded:
-            self.cart = None
-            return {"mounted": [], "unique_experts": 0, "deduped": 0, "active_gb": self.active_ram_gb()}
         if len(loaded) == 1:
-            self.cart = loaded[0]
             return {"mounted": new_specs, "unique_experts": int(loaded[0].manifest["n_experts"]), "deduped": 0, "active_gb": self.active_ram_gb()}
-        stack = ErgoCartridgeStack(loaded)
-        self.cart = stack
-        return {"mounted": new_specs, "unique_experts": stack.n_unique_experts, "deduped": stack.n_deduped, "active_gb": self.active_ram_gb()}
+        return {"mounted": new_specs, "unique_experts": new_cart.n_unique_experts, "deduped": new_cart.n_deduped, "active_gb": self.active_ram_gb()}
 
     def unmount(self) -> dict[str, Any]:
         return self.mount([], replace=True)

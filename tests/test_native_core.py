@@ -134,7 +134,7 @@ class TestNativeCorePureCPU(unittest.TestCase):
         ap = build_parser()
         ns = ap.parse_args(["native", "generate", "--pull", "--json", "--prompt", "Hello", "--adaptive-halt", "--mount-all", "--chat", "--cart-alpha", "0.5"])
         self.assertEqual(ns.native_cmd, "generate")
-        self.assertEqual(ns.model, "Loom-Core-350M-v1.4")
+        self.assertEqual(ns.model, "Loom-Core-350M-v1.5")
         self.assertEqual(ns.halt_mode, "self_confidence")
         self.assertAlmostEqual(ns.cart_alpha, 0.5)
         self.assertTrue(ns.pull)
@@ -155,9 +155,11 @@ class TestNativeCorePureCPU(unittest.TestCase):
         self.assertTrue(ns_pull.json)
 
     def test_pull_native_model_aliases_and_geoq4_sha_verification(self) -> None:
+        self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.5"), ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"))
+        self.assertEqual(resolve_native_model_spec("v1.5"), ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"))
+        self.assertEqual(resolve_native_model_spec("350m"), ("Loom-Core-350M-v1.5", "RogueWeights/Loom-Core-350M-v1.5"))
         self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.4"), ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"))
         self.assertEqual(resolve_native_model_spec("v1.4"), ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"))
-        self.assertEqual(resolve_native_model_spec("350m"), ("Loom-Core-350M-v1.4", "RogueWeights/Loom-Core-350M-v1.4"))
         self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.3"), ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"))
         self.assertEqual(resolve_native_model_spec("v1.3"), ("Loom-Core-350M-v1.3", "RogueWeights/Loom-Core-350M-v1.3"))
         self.assertEqual(resolve_native_model_spec("Loom-Core-350M-v1.2"), ("Loom-Core-350M-v1.2", "RogueWeights/Loom-Core-350M-v1.2"))
@@ -168,6 +170,19 @@ class TestNativeCorePureCPU(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             loom_home = Path(td)
+            cdir = loom_home / "carts"
+            cdir.mkdir()
+            (cdir / "cart_alpha_folded.safetensors").write_bytes(b"a")
+            (cdir / "chat_instruct.safetensors").write_bytes(b"b")
+            (cdir / "chat_instruct.json").write_text('{"kind": "dense_balsort"}\n', encoding="utf-8")
+            (cdir / "atlas16.safetensors").write_bytes(b"c")
+            (cdir / "atlas16.json").write_text('{"kind": "shared_read_atlas"}\n', encoding="utf-8")
+            (cdir / "weights_fp32.safetensors").write_bytes(b"d")
+            (cdir / "ignored.safetensors").write_bytes(b"e")
+            (cdir / "ignored.json").write_text('{"kind": "unknown"}\n', encoding="utf-8")
+            from loom.native.bundle import discover_native_cartridges
+            found = discover_native_cartridges(cdir)
+            self.assertEqual(sorted(found.keys()), ["alpha", "atlas16", "chat_instruct"])
             seen_calls: list[dict] = []
 
             def _fake_snapshot(repo_id: str, local_dir: str, ignore_patterns=None):

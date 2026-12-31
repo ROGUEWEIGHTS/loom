@@ -20,7 +20,7 @@ def _add_common_engine_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cart", action="append", default=[], help="Mount cartridge by name or path (repeatable for multi-cart stacking)")
     p.add_argument("--cart-gamma", type=float, default=2.5, help="Complementary-mass exponent when cartridges are mounted")
     p.add_argument("--graft-scale", type=float, default=0.75, help="Hermit Crab scale when cartridges are mounted")
-    p.add_argument("--no-silicon-alu", action="store_true", help="Disable hybrid Router-Triggered Silicon ALU (100% pure weights)")
+    p.add_argument("--no-silicon-alu", action="store_true", help="Disable hybrid Router-Triggered Silicon ALU (100%% pure weights)")
     p.add_argument("--tau-alu", type=float, default=0.4539, help="Ergo frozen 13-expert ALU router trigger threshold")
 
 
