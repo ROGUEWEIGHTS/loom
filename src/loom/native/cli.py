@@ -20,8 +20,8 @@ from loom.native.silicon_runtime import SiliconCoprocessorDeck, handle_silicon_s
 from loom.native.stream import StreamResult, stream_generate_native
 
 
-def format_chat_prompt(history: list[tuple[str, str]], user_msg: str, max_turns: int = 4) -> str:
-    """Format User/Assistant conversation for the zero-FLOP chat_instruct cartridge."""
+def format_chat_prompt(history: list[tuple[str, str]], user_msg: str, max_turns: int = 8) -> str:
+    """Format User/Assistant conversation for the zero-FLOP chat_instruct / chat_v4+ cartridge."""
     parts = [f"User: {u}\nAssistant: {a}" for u, a in history[-max_turns:]]
     parts.append(f"User: {user_msg.strip()}\nAssistant:")
     return "\n".join(parts) + " "

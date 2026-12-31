@@ -39,7 +39,7 @@ def _current_turn_query(messages: list[dict[str, Any]], *, use_chat: bool) -> tu
     return (txt, txt) if role == "user" else (None, "")
 
 
-def format_messages_prompt(messages: list[dict[str, Any]], *, use_chat: bool = True, max_turns: int = 6) -> str:
+def format_messages_prompt(messages: list[dict[str, Any]], *, use_chat: bool = True, max_turns: int = 8) -> str:
     """Convert OpenAI `messages` array into Loom native chat format, preserving system instructions across turns."""
     if not isinstance(messages, list):
         raise ValueError("'messages' must be a list of role/content objects")

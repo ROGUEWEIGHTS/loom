@@ -146,13 +146,17 @@ def discover_packs(
     avail_set = set(avail_keys)
     latest = latest_by_family(avail_keys)
     chat = select_chat_driver(avail_keys)
+    chat_ver = parse_cartridge_family(chat)[1] if chat else 0
+    # Legacy tiny micro-cart `tech_explain_v1` is superseded in default packs once `chat_v4+` is present
+    active_latest = [n for n in latest if not (chat_ver >= 4 and n == "tech_explain_v1")]
     sql = select_sql_cartridge(avail_keys)
-    dev_specs = [n for n in latest if not is_chat_cartridge(n) and any(k in n.lower() for k in _DEV_KEYWORDS)]
-    stem_specs = [n for n in latest if not is_chat_cartridge(n) and any(k in n.lower() for k in _STEM_KEYWORDS)]
+    dev_specs = [n for n in active_latest if not is_chat_cartridge(n) and any(k in n.lower() for k in _DEV_KEYWORDS)]
+    stem_specs = [n for n in active_latest if not is_chat_cartridge(n) and any(k in n.lower() for k in _STEM_KEYWORDS)]
+    non_atlas = [n for n in active_latest if "atlas" not in n.lower()]
 
     packs: dict[str, dict[str, Any]] = {
         "full": {
-            "cartridges": list(latest),
+            "cartridges": list(active_latest),
             "pinned": [chat] if chat else [],
             "description": "Complete conflict-free brain (latest chat + atlas + all latest specialists)",
         },
@@ -162,6 +166,12 @@ def discover_packs(
             "description": "Raw Core OS with 0 cartridges",
         },
     }
+    if len(non_atlas) >= 2 and any("atlas" in n.lower() for n in active_latest):
+        packs["launch6"] = {
+            "cartridges": list(non_atlas),
+            "pinned": [chat] if chat else [],
+            "description": "Clean full-epoch specialist stack (latest chat + specialists, without micro-atlas)",
+        }
     if chat:
         packs["chat"] = {"cartridges": [chat], "pinned": [chat], "description": "Minimal conversational chat driver"}
     if dev_specs:

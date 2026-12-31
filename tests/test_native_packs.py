@@ -136,10 +136,16 @@ class TestNativePacksPureCPU(unittest.TestCase):
         self.assertEqual(m_db, ["sql_analyst_v2"])
         self.assertEqual(p_db, [])
 
-        # Manifest custom pack overlay works
+        # Manifest custom pack overlay works + chat_v4+ supersedes legacy tech_explain_v1 in full/dev packs
         packs = discover_packs(V15_FULL_CATALOG, {"custom": {"cartridges": ["chat", "sql", "rust"], "description": "Custom"}})
         self.assertEqual(packs["custom"]["cartridges"], ["chat_abstention_v3", "sql_analyst_v2", "rust_systems_v1"])
         self.assertEqual(packs["custom"]["pinned"], ["chat_abstention_v3"])
+        self.assertIn("launch6", packs)
+        v4_cat = {**V15_FULL_CATALOG, "chat_v5": Path("chat_v5.safetensors")}
+        v4_packs = discover_packs(v4_cat)
+        self.assertEqual(select_chat_driver(list(v4_cat)), "chat_v5")
+        self.assertNotIn("tech_explain_v1", v4_packs["full"]["cartridges"])
+        self.assertEqual(resolve_cartridge_alias("tech", v4_cat), "tech_explain_v1")
 
     def test_cli_flags_manifest_packs_and_repl_commands(self) -> None:
         parser = build_parser()
