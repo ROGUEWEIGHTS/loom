@@ -112,12 +112,7 @@ def reset_model_episode_state(
 
 
 def encode_memory_b_texts_mlx(
-    model: Any,
-    tok: Any,
-    facts: Sequence[str],
-    *,
-    max_tokens: int = 32,
-    truncate: bool = False,
+    model: Any, tok: Any, facts: Sequence[str], *, max_tokens: int = 32, truncate: bool = False,
 ) -> tuple[Any | None, list[dict[str, Any]]]:
     """Encode facts into `FactBankMLX`, optionally truncating to `max_tokens` and returning per-fact metadata."""
     import mlx.core as mx
@@ -128,10 +123,8 @@ def encode_memory_b_texts_mlx(
     if getattr(model, "mem_b", None) is None:
         raise ValueError("Host model does not support Memory B (mem_b is None)")
     eos_raw = tok.token_to_id("<eos>") if hasattr(tok, "token_to_id") else None
-    eos_id = 0 if eos_raw is None else int(eos_raw)
-    enc_all: list[list[int]] = []
-    meta: list[dict[str, Any]] = []
-    lim = max(1, int(max_tokens))
+    eos_id, lim = (0 if eos_raw is None else int(eos_raw)), max(1, int(max_tokens))
+    enc_all, meta = [], []
     for txt in facts:
         s = str(txt).strip()
         enc = tok.encode(s)
@@ -149,50 +142,36 @@ def encode_memory_b_texts_mlx(
     for st in range(0, len(enc_all), 128):
         batch = enc_all[st : st + 128]
         ml = max(max(len(e) for e in batch), 2)
-        arr = np.full((len(batch), ml), eos_id, dtype=np.int32)
-        msk = np.zeros((len(batch), ml), dtype=np.bool_)
+        arr, msk = np.full((len(batch), ml), eos_id, dtype=np.int32), np.zeros((len(batch), ml), dtype=np.bool_)
         for i, e in enumerate(batch):
-            arr[i, : len(e)] = e
-            msk[i, : len(e)] = True
+            arr[i, : len(e)], msk[i, : len(e)] = e, True
         x, v0 = model.embed(mx.array(arr, dtype=mx.int32)), None
         for layer in model.prelude:
             x, v0, _ = layer(x, model._cos, model._sin, 0, v0, None)
         k_b, v_b = model.mem_b.encode_kv(x, fact_mask=mx.array(msk))
         mx.eval(k_b, v_b)
-        ks.append(k_b)
-        vs.append(v_b)
+        ks.append(k_b); vs.append(v_b)
     return FactBankMLX(keys=mx.concatenate(ks, axis=0), values=mx.concatenate(vs, axis=0)), meta
 
 
 def _log_softmax_np(logits_2d: np.ndarray) -> np.ndarray:
-    m = np.max(logits_2d, axis=-1, keepdims=True)
-    shifted = logits_2d - m
-    lse = np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
-    return shifted - lse
+    shifted = logits_2d - np.max(logits_2d, axis=-1, keepdims=True)
+    return shifted - np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
 
 
 def score_continuation_mlx(
-    model: Any,
-    prompt_ids: Sequence[int],
-    cont_ids: Sequence[int],
-    *,
-    k_loops: int = 4,
-    capture_mem_b: bool = False,
-    diff_offset: int = 0,
-    topk_vocab: int = 5,
-    force_gate_one: bool = False,
-    force_include_idx: int | None = None,
+    model: Any, prompt_ids: Sequence[int], cont_ids: Sequence[int], *,
+    k_loops: int = 4, capture_mem_b: bool = False, diff_offset: int = 0,
+    topk_vocab: int = 5, force_gate_one: bool = False, force_include_idx: int | None = None,
 ) -> dict[str, Any]:
-    """Single-forward-pass teacher-forced scoring of `cont_ids` given `prompt_ids` with optional Memory B telemetry."""
+    """Single-forward-pass teacher-forced scoring of `cont_ids` given `prompt_ids` with zero-leakage routing."""
     import mlx.core as mx
 
-    p_ids = [int(i) for i in prompt_ids]
-    c_ids = [int(i) for i in cont_ids]
+    p_ids, c_ids = [int(i) for i in prompt_ids], [int(i) for i in cont_ids]
     if not p_ids or not c_ids:
         raise ValueError("prompt_ids and cont_ids must both be non-empty")
     seq = p_ids + c_ids
-    x = mx.array([seq[:-1]], dtype=mx.int32)
-    a_start = len(p_ids) - 1
+    x, a_start = mx.array([seq[:-1]], dtype=mx.int32), len(p_ids) - 1
     d_pos = min(len(seq) - 2, a_start + max(0, int(diff_offset)))
 
     mem_b = getattr(model, "mem_b", None)
@@ -203,6 +182,17 @@ def score_continuation_mlx(
         if capture_mem_b and hasattr(mem_b, "clear_aux"):
             mem_b.clear_aux()
 
+    # Astra P0-3 fix: prevent gold continuation tokens from leaking into loop-0 cartridge routing!
+    saved_router = getattr(model, "_cart_router", None)
+    saved_carts = None
+    routed_frozen: tuple[str, ...] | None = None
+    if saved_router is not None and len(getattr(model, "_cartridges", {})) > 1:
+        _ = model(mx.array([p_ids], dtype=mx.int32), k_loops=1)
+        routed_frozen = tuple(getattr(model, "_routed_names", None) or ())
+        saved_carts = dict(model._cartridges)
+        model._cart_router = None
+        model._cartridges = {k: saved_carts[k] for k in routed_frozen if k in saved_carts}
+
     t0 = time.perf_counter()
     try:
         logits = model(x, k_loops=int(k_loops))
@@ -212,6 +202,10 @@ def score_continuation_mlx(
         if aux_raw is not None:
             mx.eval(*aux_raw.values())
     finally:
+        if saved_carts is not None:
+            model._cartridges = saved_carts
+            model._cart_router = saved_router
+            model._routed_names = routed_frozen
         if mem_b is not None:
             mem_b.capture_aux = False
             mem_b.force_gate_one = False
@@ -224,10 +218,11 @@ def score_continuation_mlx(
     per_tok_logp = log_probs[np.arange(len(c_ids)), tgt]
     preds = np.argmax(ans_lg, axis=-1)
 
-    lg0 = ans_lg[0]
-    lp0 = log_probs[0]
-    g0 = int(c_ids[0])
+    lg0, lp0, g0 = ans_lg[0], log_probs[0], int(c_ids[0])
     gold_rank = 1 + int(np.sum(lg0 > lg0[g0]))
+    d_idx = min(len(c_ids) - 1, max(0, int(diff_offset)))
+    lg_d, lp_d, g_d = ans_lg[d_idx], log_probs[d_idx], int(c_ids[d_idx])
+    gold_diff_rank = 1 + int(np.sum(lg_d > lg_d[g_d]))
     k_v = max(1, min(int(topk_vocab), int(lg0.size)))
     top_idx = np.argpartition(-lg0, k_v - 1)[:k_v]
     top_idx = top_idx[np.argsort(-lg0[top_idx])]
@@ -237,11 +232,17 @@ def score_continuation_mlx(
         "mean_nll": float(-np.mean(per_tok_logp)),
         "n_tokens": len(c_ids),
         "first_tok_hit": bool(int(preds[0]) == g0),
+        "diff_tok_hit": bool(int(preds[d_idx]) == g_d),
         "all_tok_hit": bool(np.all(preds == tgt)),
         "pred_first_id": int(preds[0]),
         "gold_first_id": g0,
         "gold_first_rank": gold_rank,
         "gold_first_prob": float(np.exp(lp0[g0])),
+        "diff_offset": d_idx,
+        "pred_diff_id": int(preds[d_idx]),
+        "gold_diff_id": g_d,
+        "gold_diff_rank": gold_diff_rank,
+        "gold_diff_prob": float(np.exp(lp_d[g_d])),
         "top_first_ids": [int(i) for i in top_idx.tolist()],
         "top_first_probs": [round(float(np.exp(lp0[i])), 5) for i in top_idx.tolist()],
         "per_tok_nll": [round(float(-v), 5) for v in per_tok_logp.tolist()],

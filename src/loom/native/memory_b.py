@@ -154,6 +154,8 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
 
         def clear_aux(self) -> None:
             self._last_aux = None
+            self._last_m_t = None
+            self._last_p_null = None
 
         def encode_kv(self, x_pre_fact: Any, fact_mask: Any | None = None) -> tuple[Any, Any]:
             xn = self.enc_norm(x_pre_fact)

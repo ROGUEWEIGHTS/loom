@@ -114,6 +114,29 @@ class TestEvalInstrumentation(unittest.TestCase):
         self.assertGreaterEqual(gen["ttft_ms"], 0.0)
         self.assertGreater(gen["wall_s"], 0.0)
 
+    def test_routed_continuation_has_zero_future_token_leakage(self):
+        from loom.native.blocks import KnowledgeCartridgeMLX
+
+        model = _tiny_v15_model()
+        c1, c2 = KnowledgeCartridgeMLX(64, 32), KnowledgeCartridgeMLX(64, 32)
+        mx.eval(c1.parameters(), c2.parameters())
+        model.mount_cartridge("c1", c1)
+        model.mount_cartridge("c2", c2)
+
+        class _EncTok(_DummyTok):
+            def encode(self, text):
+                return [1 + (b % 62) for b in text.encode("utf-8")[:12]] or [1]
+
+        model.enable_cartridge_router(_EncTok(), max_active=1, surge_threshold=-10.0)
+        prompt = [3, 7, 11, 15]
+        r_a = score_continuation_mlx(model, prompt, [20, 21, 22, 23], k_loops=2, diff_offset=2)
+        route_a = model._routed_names
+        r_b = score_continuation_mlx(model, prompt, [20, 40, 50, 60], k_loops=2, diff_offset=2)
+        route_b = model._routed_names
+        self.assertEqual(route_a, route_b)
+        self.assertAlmostEqual(r_a["gold_first_prob"], r_b["gold_first_prob"], places=5)
+        self.assertEqual(r_a["diff_offset"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
