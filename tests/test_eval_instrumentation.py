@@ -94,10 +94,19 @@ class TestEvalInstrumentation(unittest.TestCase):
         )
         self.assertAlmostEqual(res_g1["mem_b_aux"]["m_t_first"], 1.0, places=5)
         self.assertIn(5, res_g1["mem_b_aux"]["topk_first"])
+        self.assertEqual(len(model.mem_b.pass_aux_history), 2)
+
+        model.mem_b.s_null_override = -2.0
+        res_low = score_continuation_mlx(model, [4, 8, 12, 16], [20, 24], k_loops=2, capture_mem_b=True)
+        model.mem_b.s_null_override = 2.0
+        res_high = score_continuation_mlx(model, [4, 8, 12, 16], [20, 24], k_loops=2, capture_mem_b=True)
+        self.assertLess(res_low["mem_b_aux"]["p_null_first"], res_high["mem_b_aux"]["p_null_first"])
 
         reset_model_episode_state(model, clear_fact_bank=True)
         self.assertIsNone(model._fact_bank)
         self.assertIsNone(model.mem_b.last_aux)
+        self.assertEqual(model.mem_b.pass_aux_history, [])
+        self.assertIsNone(model.mem_b.s_null_override)
 
     def test_dead_heads_and_memory_accounting_and_greedy(self):
         model = _tiny_v15_model()

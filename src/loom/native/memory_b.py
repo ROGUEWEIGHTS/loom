@@ -138,7 +138,9 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
             self.capture_aux: bool = False
             self.force_gate_one: bool = False
             self.force_include_idx: int | None = None
+            self.s_null_override: float | None = None
             self._last_aux: dict[str, Any] | None = None
+            self._pass_aux_history: list[dict[str, Any]] = []
 
         @property
         def last_m_t(self) -> Any:
@@ -152,10 +154,15 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
         def last_aux(self) -> dict[str, Any] | None:
             return self._last_aux
 
+        @property
+        def pass_aux_history(self) -> list[dict[str, Any]]:
+            return self._pass_aux_history
+
         def clear_aux(self) -> None:
             self._last_aux = None
             self._last_m_t = None
             self._last_p_null = None
+            self._pass_aux_history = []
 
         def encode_kv(self, x_pre_fact: Any, fact_mask: Any | None = None) -> tuple[Any, Any]:
             xn = self.enc_norm(x_pre_fact)
@@ -229,7 +236,12 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
             v_sel = mx.stack([mx.take(v_f[gi], topk_idx[gi], axis=0) for gi in range(g)], axis=0)
 
             tau = mx.clip(mx.exp(self.log_tau.astype(mx.float32)), self.tau_min, self.tau_max)
-            null_logit = mx.broadcast_to((tau * self.s_null.astype(mx.float32))[None, None, None], (g, m_tok, 1))
+            s_null_eff = (
+                mx.array(float(self.s_null_override), dtype=mx.float32)
+                if self.s_null_override is not None
+                else self.s_null.astype(mx.float32)
+            )
+            null_logit = mx.broadcast_to((tau * s_null_eff)[None, None, None], (g, m_tok, 1))
             probs = mx.softmax(mx.concatenate([tau * s_sel, null_logit], axis=-1), axis=-1, precise=True)
             p_facts, p_null = probs[..., :-1], probs[..., -1]
             r_t = mx.sum(p_facts[..., None] * v_sel, axis=-2)
@@ -238,7 +250,7 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
             s_bg = s_sel[..., -1] if (n_facts > k_eff and k_eff >= 2) else mx.zeros_like(s_top1)
             m_logit = (
                 self.margin_a[0].astype(mx.float32) * (s_top1 - s_bg)
-                + self.margin_a[1].astype(mx.float32) * (s_top1 - self.s_null.astype(mx.float32))
+                + self.margin_a[1].astype(mx.float32) * (s_top1 - s_null_eff)
                 + self.margin_b.astype(mx.float32)
             )
             m_t = mx.ones_like(m_logit) if self.force_gate_one else mx.sigmoid(m_logit)
@@ -248,7 +260,7 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
             v_out = self.w_o(self.v_norm(r_t.astype(h.dtype))).astype(mx.float32)
             dh = ((self.out_scale.astype(mx.float32) * m_t[..., None]) * v_out).reshape(b, t, d)
             if self.capture_aux:
-                self._last_aux = {
+                aux_rec = {
                     "q": q,
                     "scores": scores.reshape(b, t, n_facts),
                     "topk_idx": topk_idx.reshape(b, t, k_eff),
@@ -257,10 +269,19 @@ def build_memory_b_reader_mlx(cfg: MemoryBConfig) -> Any:
                     "p_null": self._last_p_null,
                     "m_t": self._last_m_t,
                     "tau": tau,
-                    "s_null": self.s_null.astype(mx.float32),
+                    "s_null": s_null_eff,
                     "dh_norm": mx.sqrt(mx.sum(dh * dh, axis=-1)),
                     "h_norm": mx.sqrt(mx.sum(h.astype(mx.float32) * h.astype(mx.float32), axis=-1)),
                 }
+                self._last_aux = aux_rec
+                self._pass_aux_history.append({
+                    "m_t": self._last_m_t,
+                    "p_null": self._last_p_null,
+                    "p_top1": p_facts[..., 0].reshape(b, t),
+                    "s_top1": s_top1.reshape(b, t),
+                    "dh_norm": aux_rec["dh_norm"],
+                    "h_norm": aux_rec["h_norm"],
+                })
             return dh.astype(h.dtype)
 
     return MemoryBReaderMLX(cfg)

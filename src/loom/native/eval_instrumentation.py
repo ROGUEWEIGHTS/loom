@@ -109,6 +109,8 @@ def reset_model_episode_state(
             mem_b.force_gate_one = False
         if hasattr(mem_b, "force_include_idx"):
             mem_b.force_include_idx = None
+        if hasattr(mem_b, "s_null_override"):
+            mem_b.s_null_override = None
 
 
 def encode_memory_b_texts_mlx(
